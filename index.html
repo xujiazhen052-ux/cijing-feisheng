@@ -5,18 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <meta name="theme-color" content="#0f6c5d">
-  <meta name="description" content="词境飞升：中国式修仙风雅思听读训练平台，含剑雅高频精讲、1616词语音听写筑基、七维Elo诊断与剑意肉鸽/清心试炼A/B模式。">
-  <meta property="og:title" content="词境飞升 · 雅思听读修仙与七维 Elo 诊断平台">
-  <meta property="og:description" content="覆盖听力拼写/干扰/地图与阅读判真/同义/主旨/摘要七大题型，支持 1616 核心词听写与个人弱点诊断报告。">
+  <meta name="description" content="词境飞升：清雅国风雅思听读训练平台，支持 7 大题型 1 秒自由直练、5 关快节奏闯关、1616 词语音听写与七维弱点诊断。">
+  <meta property="og:title" content="词境飞升 · 雅思听读国风闯关与听写">
+  <meta property="og:description" content="7 类雅思听读真题一键开刷 + 5 关快节奏闯关 + 1616 核心词听写 + 错题间隔复习与七维能力诊断。">
   <meta property="og:type" content="website">
   <meta property="og:image" content="assets/xianxia-cover.jpg">
-  <title>词境飞升 · 雅思听读修仙肉鸽</title>
+  <title>词境飞升 · 雅思听读国风闯关与听写</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <header class="topbar" id="topbar">
     <div class="topbar-left">
-      <button type="button" class="brand" id="brandHomeBtn" title="返回仙山问道首页">
+      <button type="button" class="brand" id="brandHomeBtn" title="返回首页">
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
           <circle cx="14" cy="14" r="11.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
           <path d="M14 5C17 9 19 12 19 15.5C19 18.8 16.8 21 14 21C11.2 21 9 18.8 9 15.5C9 12 11 9 14 5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.5"/>
@@ -26,7 +26,7 @@
       </button>
 
       <!-- Always-visible Cultivation Realm Progress Pill -->
-      <div class="realm-hud" id="realmHud" title="答对听读试炼可增长修为，破境永久提升气血与神识攻击">
+      <div class="realm-hud" id="realmHud" title="答对雅思听读题或听写单词均可积累修为破境">
         <span class="realm-seal" id="hudRealmName">炼气初期</span>
         <div class="realm-bar-wrap">
           <div class="realm-bar-track"><div class="realm-bar-fill" id="hudRealmBar" style="width:0%"></div></div>
@@ -35,36 +35,28 @@
       </div>
 
       <div class="run-hud" id="runHud" hidden>
-        <div class="hud-stat" title="当前秘境重数">
-          <span class="hud-label">境</span>
-          <strong class="hud-val" id="hudFloor">0/10</strong>
+        <div class="hud-stat" title="当前闯关进度">
+          <span class="hud-label">关卡</span>
+          <strong class="hud-val" id="hudFloor">1/5</strong>
         </div>
-        <div class="hud-stat hud-hp" title="当前气血">
+        <div class="hud-stat hud-hp" title="当前气血（答错扣血，归零结束本局）">
           <span class="hud-label">气血</span>
           <strong class="hud-val" id="hudHp">68/68</strong>
-        </div>
-        <div class="hud-stat hud-gold" title="灵石">
-          <span class="hud-label">灵石</span>
-          <strong class="hud-val" id="hudGold">105</strong>
-        </div>
-        <div class="hud-stat hud-band" title="基于累计作答与双向 Elo 的听读估分（各满 5 题生效）">
-          <strong class="hud-val" id="hudBand">L 5.5 · R 5.5</strong>
         </div>
       </div>
     </div>
 
-    <nav class="topbar-nav" aria-label="游戏导航">
-      <button type="button" class="nav-btn mode-toggle-btn" id="navPlayModeBtn" title="一键切换「剑意肉鸽模式」与「清心试炼模式」（记录至作答日志，支持 A/B 对照）">⚔ 剑意肉鸽</button>
-      <button type="button" class="nav-btn" id="navDeckBtn" hidden>仙法 (<span id="hudDeckCount">9</span>)</button>
-      <button type="button" class="nav-btn" id="navMapBtn" hidden>仙途</button>
-      <button type="button" class="nav-btn" id="navVocabBtn" title="1616 高频核心词语音听写筑基">听词筑基</button>
-      <button type="button" class="nav-btn" id="navCodexBtn">心魔录</button>
-      <button type="button" class="nav-btn" id="navAudioBtn">剑雅藏经阁</button>
-      <button type="button" class="nav-btn nav-api" id="navApiBtn">
+    <nav class="topbar-nav" aria-label="主导航">
+      <button type="button" class="nav-btn" id="navPracticeBtn" title="自选 7 大雅思听读题型，1 秒直接刷题">自由练习</button>
+      <button type="button" class="nav-btn" id="navMapBtn" title="5 关快节奏斩妖闯关，约 5 分钟一局">5 关闯关</button>
+      <button type="button" class="nav-btn" id="navVocabBtn" title="1616 高频核心词语音听写筑基">听写背词</button>
+      <button type="button" class="nav-btn" id="navCodexBtn" title="查看错题本、同义替换本与七维能力诊断">错题与报告</button>
+      <button type="button" class="nav-btn" id="navAudioBtn" title="本地剑雅真题原书与原声音轨">藏经阁</button>
+      <button type="button" class="nav-btn icon-only nav-api" id="navApiBtn" title="可选设置：AI 扩展出题接口">
         <span class="api-dot" id="apiStatusDot" aria-hidden="true"></span>
-        <span>灵枢 API</span>
+        <span>⚙</span>
       </button>
-      <button type="button" class="nav-btn icon-only" id="navMuteBtn" title="开关古琴音效" aria-label="开关古琴音效">🔊</button>
+      <button type="button" class="nav-btn icon-only" id="navMuteBtn" title="开关音效" aria-label="开关音效">🔊</button>
     </nav>
   </header>
 
@@ -72,31 +64,17 @@
 
   <div class="toast-host" id="toastHost" aria-live="assertive"></div>
 
-  <!-- Deck Inspector Dialog -->
-  <dialog class="spire-dialog dialog-wide" id="deckDialog" aria-labelledby="deckDialogTitle">
-    <div class="dialog-shell">
-      <div class="dialog-head">
-        <h2 id="deckDialogTitle">本命仙法牌库总览</h2>
-        <button type="button" class="close-btn" data-close-dialog="deckDialog" aria-label="关闭">✕</button>
-      </div>
-      <div class="dialog-body">
-        <p class="dialog-intro" id="deckDialogMeta"></p>
-        <div class="deck-grid" id="deckGrid"></div>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- API Settings Dialog -->
+  <!-- API Settings Dialog (Optional) -->
   <dialog class="spire-dialog" id="apiDialog" aria-labelledby="apiDialogTitle">
     <form method="dialog" class="dialog-shell" id="apiForm">
       <div class="dialog-head">
-        <h2 id="apiDialogTitle">灵枢 AI 出题与心魔剖析配置</h2>
+        <h2 id="apiDialogTitle">扩展设置 · AI 出题接口（选填）</h2>
         <button type="button" class="close-btn" data-close-dialog="apiDialog" aria-label="关闭">✕</button>
       </div>
 
       <div class="dialog-body">
         <p class="dialog-intro">
-          接入后可在斗法中一键推演全新雅思真题级听读秘境、开启自动无限试炼，并在答错时拆解陷阱心魔。未配置也可流畅游玩内置精编题库。
+          不填写也可完整免费使用内置精编题库、1616 词语音听写与全部诊断功能。填写后可在刷题中按需调用 AI 生成额外新题。
         </p>
 
         <div class="field-group">
@@ -185,20 +163,20 @@
     </form>
   </dialog>
 
-  <!-- Codex & Nemesis Grimoire Dialog -->
+  <!-- Codex & Diagnosis Dialog -->
   <dialog class="spire-dialog dialog-wide" id="codexDialog" aria-labelledby="codexDialogTitle">
     <div class="dialog-shell">
       <div class="dialog-head">
-        <h2 id="codexDialogTitle">心魔录与同义真经</h2>
+        <h2 id="codexDialogTitle">错题本与能力诊断报告</h2>
         <button type="button" class="close-btn" data-close-dialog="codexDialog" aria-label="关闭">✕</button>
       </div>
 
       <div class="dialog-body">
         <div class="codex-toolbar">
-          <div class="segmented" role="tablist" aria-label="典籍分类">
-            <button type="button" class="seg-tab active" data-codex-tab="nemesis" role="tab" aria-selected="true">心魔录（间隔复习）</button>
-            <button type="button" class="seg-tab" data-codex-tab="paraphrases" role="tab" aria-selected="false">同义真经</button>
-            <button type="button" class="seg-tab" data-codex-tab="analytics" role="tab" aria-selected="false">修行数据 · Elo</button>
+          <div class="segmented" role="tablist" aria-label="学习档案分类">
+            <button type="button" class="seg-tab active" data-codex-tab="nemesis" role="tab" aria-selected="true">错题本（间隔复习）</button>
+            <button type="button" class="seg-tab" data-codex-tab="paraphrases" role="tab" aria-selected="false">同义替换本</button>
+            <button type="button" class="seg-tab" data-codex-tab="analytics" role="tab" aria-selected="false">能力诊断 · 数据</button>
           </div>
           <div class="codex-actions">
             <button type="button" class="ghost-btn" id="exportLogCsvBtn">导出作答 CSV</button>
