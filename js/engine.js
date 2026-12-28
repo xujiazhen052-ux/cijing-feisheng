@@ -1,0 +1,1247 @@
+(function (global) {
+  'use strict';
+
+  const META_KEY = 'synonym_spire_meta_v3';
+  const RUN_KEY = 'synonym_spire_run_v3';
+  let attemptSeq = 0;
+
+  const TARGET_TIME_SEC = {
+    listening_dictation: 25,
+    listening_distractor: 30,
+    listening_map: 30,
+    reading_tfng: 45,
+    reading_synonym: 40,
+    reading_heading: 55,
+    reading_summary: 50
+  };
+
+  const SUBSKILL_META = [
+    { mode: 'listening_dictation',  short: '拼写', label: '闻道听写', skill: 'listening' },
+    { mode: 'listening_distractor', short: '干扰', label: '破妄辩音', skill: 'listening' },
+    { mode: 'listening_map',        short: '地图', label: '八卦寻踪', skill: 'listening' },
+    { mode: 'reading_tfng',         short: '判真', label: '明镜判真', skill: 'reading' },
+    { mode: 'reading_synonym',      short: '同义', label: '万象同义', skill: 'reading' },
+    { mode: 'reading_heading',      short: '主旨', label: '提纲主旨', skill: 'reading' },
+    { mode: 'reading_summary',      short: '摘要', label: '摘要段配', skill: 'reading' }
+  ];
+
+  /* Cognitive Load Control: A/B Experimental Modes */
+  const PLAY_MODES = {
+    roguelike: {
+      id: 'roguelike',
+      label: '剑意肉鸽模式',
+      short: '⚔ 剑意肉鸽',
+      desc: '完整卡牌构筑 + 护盾连击 + 灵宝仙丹策略玩法'
+    },
+    focus: {
+      id: 'focus',
+      label: '清心试炼模式',
+      short: '🪷 清心试炼',
+      desc: '零卡牌干扰：极简专注刷题 + 修为成长 + 考场计时（支持与肉鸽模式做 A/B 认知负荷对照）'
+    }
+  };
+
+  /* 1-Second Metacognitive Error-Attribution Taxonomy */
+  const ERROR_TAGS = [
+    { id: 'miss_turn',      label: '漏听转折/改口',       skill: 'listening', modes: ['listening_dictation', 'listening_distractor'], advice: '训练转折信号词（but / however / actually / instead）的听觉反射，听到首项切忌急于落笔。' },
+    { id: 'spell_plural',   label: '拼写/单复数/双写',    skill: 'listening', modes: ['listening_dictation', 'reading_summary'], advice: '每日通过「听词筑基」复盘高频拼写，落笔前强制检查空前冠词（决定复数 -s）与双写字母。' },
+    { id: 'speed_blur',     label: '语速连读没跟上',       skill: 'listening', modes: ['listening_dictation', 'listening_distractor', 'listening_map'], advice: '用 1.0× 真题原声切片盲听 + 0.78× 对比精听，只抓重读实词，不逐词心译。' },
+    { id: 'trap_bait',      label: '误选原词干扰项',       skill: 'both',      modes: ['listening_distractor', 'reading_heading', 'reading_summary'], advice: '雅思“原词重现”大概率是干扰项，优先匹配语义同义改写（Paraphrase）。' },
+    { id: 'direction_lost', label: '方位左右/参照物迷失',  skill: 'listening', modes: ['listening_map'], advice: '听前先锁定指南针 N 与起始入口，按“面向行进方向定左右”同步跟踪路径。' },
+    { id: 'over_infer_ng',  label: '脑补过度判错 F/NG',   skill: 'reading',   modes: ['reading_tfng'], advice: '严守“有明确反义事实才判 FALSE，缺比较或动机即判 NOT GIVEN”，禁止常识外推。' },
+    { id: 'synonym_gap',    label: '不认识同义替换',       skill: 'both',      modes: ['reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary', 'listening_distractor'], advice: '集中复盘「同义真经」高频替换链，养成见题干动词/名词即预激活 2 组学术同义短语的习惯。' },
+    { id: 'locate_miss',    label: '定位句找偏/漏扫',      skill: 'reading',   modes: ['reading_tfng', 'reading_heading', 'reading_summary'], advice: '先圈专有名词、年代、数字等显性锚点做快速扫读，找到定位句后再精读上下两句。' },
+    { id: 'detail_trap',    label: '以偏概全/细节干扰',    skill: 'reading',   modes: ['reading_heading', 'reading_summary'], advice: '段落主旨先抓段首句与 however/consequently 后的核心转折，剔除局部细节选项。' },
+    { id: 'time_rush',      label: '超时/审题太急漏限定词', skill: 'both',      modes: ['listening_dictation', 'listening_distractor', 'listening_map', 'reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary'], advice: '审题先圈限定词（always / only / no more than / ONE WORD），宁稳扫 4 秒勿盲目抢答。' },
+    { id: 'vocab_unknown',  label: '核心生词不认识',       skill: 'both',      modes: ['listening_dictation', 'listening_distractor', 'reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary'], advice: '用「听词筑基」错词本集中补齐高频核心词，同步在精讲卡片积累同根词族。' }
+  ];
+
+  function getErrorTagsForMode(mode) {
+    const matched = ERROR_TAGS.filter(function (t) { return t.modes.includes(mode); });
+    return matched.length ? matched.slice(0, 6) : ERROR_TAGS.slice(0, 6);
+  }
+
+  function getErrorTagById(tagId) {
+    return ERROR_TAGS.find(function (t) { return t.id === tagId; }) || null;
+  }
+
+  function defaultSubElo() {
+    const out = {};
+    SUBSKILL_META.forEach(function (s) { out[s.mode] = 1200; });
+    return out;
+  }
+
+  function defaultMeta() {
+    return {
+      totalRuns: 0,
+      victories: 0,
+      bestFloor: 0,
+      cultivationXp: 0,
+      playMode: 'roguelike',
+      listeningCorrect: 0,
+      listeningTotal: 0,
+      readingCorrect: 0,
+      readingTotal: 0,
+      sealedCount: 0,
+      reviewSeq: 0,
+      elo: { listening: 1200, reading: 1200 },
+      subElo: defaultSubElo(),
+      itemRatings: {},
+      attemptLog: [],
+      recentItemIds: [],
+      nemesisPool: [],
+      paraphraseArchive: []
+    };
+  }
+
+  function loadMeta() {
+    try {
+      const raw = localStorage.getItem(META_KEY) || localStorage.getItem('synonym_spire_meta_v2') || localStorage.getItem('synonym_spire_meta_v1');
+      if (!raw) return defaultMeta();
+      const parsed = JSON.parse(raw);
+      const merged = Object.assign(defaultMeta(), parsed);
+      merged.playMode = (parsed.playMode === 'focus') ? 'focus' : 'roguelike';
+      merged.elo = Object.assign({ listening: 1200, reading: 1200 }, parsed.elo || {});
+      merged.subElo = Object.assign(defaultSubElo(), parsed.subElo || {});
+      merged.itemRatings = parsed.itemRatings && typeof parsed.itemRatings === 'object' ? parsed.itemRatings : {};
+      merged.attemptLog = Array.isArray(parsed.attemptLog) ? parsed.attemptLog : [];
+      merged.recentItemIds = Array.isArray(parsed.recentItemIds) ? parsed.recentItemIds : [];
+      merged.nemesisPool = Array.isArray(parsed.nemesisPool) ? parsed.nemesisPool : [];
+      merged.paraphraseArchive = Array.isArray(parsed.paraphraseArchive) ? parsed.paraphraseArchive : [];
+      return merged;
+    } catch (e) {
+      return defaultMeta();
+    }
+  }
+
+  function getPlayMode() {
+    return loadMeta().playMode === 'focus' ? 'focus' : 'roguelike';
+  }
+
+  function setPlayMode(mode, run) {
+    const clean = mode === 'focus' ? 'focus' : 'roguelike';
+    const meta = loadMeta();
+    meta.playMode = clean;
+    saveMeta(meta);
+    if (run) {
+      run.playMode = clean;
+      saveRun(run);
+    }
+    return clean;
+  }
+
+  /* Speed-Training Combat Coupling: JinDan Realm (id >= 4) or Boss Fights activate live overtime enemy shield */
+  function isPacePressureActive(metaOverride, enemy) {
+    if (enemy && enemy.isBoss) return true;
+    const meta = metaOverride || loadMeta();
+    const rInfo = getRealmInfo(meta.cultivationXp);
+    return Boolean(rInfo && rInfo.realm && rInfo.realm.id >= 4);
+  }
+
+  function calcOvertimeShieldGain(tickIndex, isBoss) {
+    const t = Number(tickIndex) || 0;
+    if (t <= 0 || t > 3) return 0;
+    if (t === 1) return isBoss ? 8 : 6;
+    return isBoss ? 5 : 4;
+  }
+
+  function saveMeta(meta) {
+    try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) {}
+  }
+
+  function loadRun() {
+    try {
+      const raw = localStorage.getItem(RUN_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveRun(run) {
+    try {
+      if (!run) localStorage.removeItem(RUN_KEY);
+      else localStorage.setItem(RUN_KEY, JSON.stringify(run));
+    } catch (e) {}
+  }
+
+  /* ==================== Cultivation Realm Helpers ==================== */
+  function getRealmInfo(xp) {
+    const realms = global.SpireData.REALMS;
+    const val = Math.max(0, Number(xp) || 0);
+    let current = realms[0];
+    for (let i = realms.length - 1; i >= 0; i--) {
+      if (val >= realms[i].minXp) {
+        current = realms[i];
+        break;
+      }
+    }
+    const isMax = current.id === realms.length - 1;
+    const span = Math.max(1, current.nextXp - current.minXp);
+    const inStage = Math.max(0, val - current.minXp);
+    const pct = isMax ? 100 : Math.min(100, Math.round((inStage / span) * 100));
+    const nextRealm = isMax ? null : realms[current.id + 1];
+    return {
+      xp: val,
+      realm: current,
+      nextRealm: nextRealm,
+      inStage: inStage,
+      needInStage: span,
+      pct: pct,
+      isMax: isMax
+    };
+  }
+
+  function gainCultivation(run, amount) {
+    const gain = Math.max(0, Math.round(Number(amount) || 0));
+    if (!gain) return { gain: 0, brokeThrough: false, realm: getRealmInfo(loadMeta().cultivationXp).realm };
+
+    const meta = loadMeta();
+    const before = getRealmInfo(meta.cultivationXp).realm;
+    meta.cultivationXp = (meta.cultivationXp || 0) + gain;
+    saveMeta(meta);
+
+    if (run && run.runStats) {
+      run.runStats.xpGained = (run.runStats.xpGained || 0) + gain;
+    }
+
+    const afterInfo = getRealmInfo(meta.cultivationXp);
+    const brokeThrough = afterInfo.realm.id > before.id;
+    if (brokeThrough && run) {
+      const hpDiff = Math.max(3, afterInfo.realm.hpBonus - before.hpBonus);
+      const atkDiff = Math.max(1, afterInfo.realm.atkBonus - before.atkBonus);
+      run.maxHp += hpDiff;
+      run.hp = Math.min(run.maxHp, run.hp + 10);
+      run.listeningBonus += Math.ceil(atkDiff / 2);
+      run.readingBonus += Math.floor(atkDiff / 2);
+      saveRun(run);
+    }
+    return { gain: gain, brokeThrough: brokeThrough, realm: afterInfo.realm, info: afterInfo };
+  }
+
+  function shuffle(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function pickRandom(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  /* ==================== Bidirectional Elo & Band Calibration ==================== */
+  function bandToElo(band) {
+    const b = Number(band) || 6.0;
+    return Math.round(1200 + (b - 5.5) * 200);
+  }
+
+  function eloToBand(elo) {
+    const raw = 5.5 + ((Number(elo) || 1200) - 1200) / 200;
+    const clamped = Math.max(4.5, Math.min(8.5, raw));
+    return (Math.round(clamped * 2) / 2).toFixed(1);
+  }
+
+  function getTargetSec(mode) {
+    return TARGET_TIME_SEC[mode] || 35;
+  }
+
+  function getItemElo(meta, itemKey, fallbackBand) {
+    const rec = meta && meta.itemRatings ? meta.itemRatings[itemKey] : null;
+    if (rec && typeof rec.rating === 'number') return rec.rating;
+    return bandToElo(fallbackBand || 6.0);
+  }
+
+  // Require >= 5 real questions before reporting a Band; blend Elo + Bayesian-smoothed accuracy
+  function estimateBand(correct, total, eloOverride) {
+    const n = Number(total) || 0;
+    if (n < 5) return '待测(' + n + '/5)';
+    const c = Number(correct) || 0;
+    // Bayesian prior anchored at 55% (Band ~6.0) with pseudo-count 4 so small samples never spike
+    const smoothed = (c + 2.2) / (n + 4);
+    let accBand = 5.0;
+    if (smoothed >= 0.90) accBand = 8.0;
+    else if (smoothed >= 0.83) accBand = 7.5;
+    else if (smoothed >= 0.75) accBand = 7.0;
+    else if (smoothed >= 0.66) accBand = 6.5;
+    else if (smoothed >= 0.56) accBand = 6.0;
+    else if (smoothed >= 0.45) accBand = 5.5;
+    if (typeof eloOverride === 'number') {
+      const eloBand = 5.5 + (eloOverride - 1200) / 200;
+      const blended = Math.max(4.5, Math.min(8.5, accBand * 0.45 + eloBand * 0.55));
+      return (Math.round(blended * 2) / 2).toFixed(1);
+    }
+    return accBand.toFixed(1);
+  }
+
+  /* Record a single answered question:
+     - Updates listening/reading totals (1 trial per question/set)
+     - Updates Player Elo <-> Item Elo bidirectionally
+     - Appends structured per-question attempt log (with responseTimeMs) */
+  function recordAttempt(run, info) {
+    const meta = loadMeta();
+    const skill = info.skill || (String(info.mode || '').startsWith('listening') ? 'listening' : 'reading');
+    const correct = Boolean(info.correct);
+    const timeMs = Math.max(0, Math.round(Number(info.timeMs) || 0));
+    const targetSec = getTargetSec(info.mode);
+    const overtime = timeMs > targetSec * 1000;
+    const usedHint = Boolean(info.usedHint);
+    const itemKey = String(info.mode || 'unknown') + ':' + String(info.itemKey || info.itemId || 'anon');
+
+    if (skill === 'listening') {
+      meta.listeningTotal += 1;
+      if (run && run.runStats) run.runStats.listeningTotal += 1;
+      if (correct) {
+        meta.listeningCorrect += 1;
+        if (run && run.runStats) run.runStats.listeningCorrect += 1;
+      }
+    } else {
+      meta.readingTotal += 1;
+      if (run && run.runStats) run.runStats.readingTotal += 1;
+      if (correct) {
+        meta.readingCorrect += 1;
+        if (run && run.runStats) run.runStats.readingCorrect += 1;
+      }
+    }
+
+    const playerBefore = Number(meta.elo[skill]) || 1200;
+    const itemRec = meta.itemRatings[itemKey] || {
+      rating: bandToElo(info.band || 6.0),
+      attempts: 0,
+      correct: 0,
+      avgTimeMs: 0
+    };
+    const itemBefore = itemRec.rating;
+
+    const expected = 1 / (1 + Math.pow(10, (itemBefore - playerBefore) / 400));
+    const score = correct ? ((overtime || usedHint) ? 0.85 : 1.0) : 0.0;
+    const totalSkillAttempts = skill === 'listening' ? meta.listeningTotal : meta.readingTotal;
+    const kPlayer = totalSkillAttempts <= 15 ? 36 : 24;
+    const kItem = 16;
+
+    const playerAfter = Math.max(850, Math.min(1950, Math.round(playerBefore + kPlayer * (score - expected))));
+    const itemAfter = Math.max(850, Math.min(1950, Math.round(itemBefore + kItem * (expected - score))));
+
+    meta.elo[skill] = playerAfter;
+    const modeKey = String(info.mode || '');
+    const subBefore = Number(meta.subElo && meta.subElo[modeKey]) || 1200;
+    const subExpected = 1 / (1 + Math.pow(10, (itemBefore - subBefore) / 400));
+    const subAfter = Math.max(850, Math.min(1950, Math.round(subBefore + 28 * (score - subExpected))));
+    if (modeKey) {
+      if (!meta.subElo) meta.subElo = defaultSubElo();
+      meta.subElo[modeKey] = subAfter;
+    }
+
+    const prevAttempts = itemRec.attempts || 0;
+    itemRec.rating = itemAfter;
+    itemRec.attempts = prevAttempts + 1;
+    itemRec.correct = (itemRec.correct || 0) + (correct ? 1 : 0);
+    itemRec.avgTimeMs = Math.round(((itemRec.avgTimeMs || 0) * prevAttempts + timeMs) / itemRec.attempts);
+    meta.itemRatings[itemKey] = itemRec;
+
+    const attemptId = 'att_' + Date.now().toString(36) + '_' + (++attemptSeq) + '_' + Math.floor(Math.random() * 1000);
+    const activePlayMode = (info.playMode === 'focus' || (run && run.playMode === 'focus') || meta.playMode === 'focus') ? 'focus' : 'roguelike';
+    const overtimeShield = Math.max(0, Math.round(Number(info.overtimeShield) || 0));
+
+    const logEntry = {
+      attemptId: attemptId,
+      ts: new Date().toISOString(),
+      runId: run ? run.id : '',
+      floor: run ? run.floor : 0,
+      playMode: activePlayMode,
+      mode: modeKey,
+      skill: skill,
+      itemId: String(info.itemKey || info.itemId || ''),
+      sourceTag: info.sourceTag || '',
+      correct: correct,
+      timeMs: timeMs,
+      targetSec: targetSec,
+      overtime: overtime,
+      overtimeShield: overtimeShield,
+      usedHint: usedHint,
+      errorTag: '',
+      userAnswer: String(info.userAnswer || '').slice(0, 80),
+      correctAnswer: String(info.correctAnswer || '').slice(0, 80),
+      playerEloBefore: playerBefore,
+      playerEloAfter: playerAfter,
+      subEloBefore: subBefore,
+      subEloAfter: subAfter,
+      itemEloBefore: itemBefore,
+      itemEloAfter: itemAfter
+    };
+    meta.attemptLog.unshift(logEntry);
+    if (meta.attemptLog.length > 400) meta.attemptLog.length = 400;
+
+    saveMeta(meta);
+    if (global.SpireTelemetry && typeof global.SpireTelemetry.recordAttemptEvent === 'function') {
+      try { global.SpireTelemetry.recordAttemptEvent(logEntry); } catch (e) {}
+    }
+    return {
+      attemptId: attemptId,
+      playMode: activePlayMode,
+      skill: skill,
+      mode: modeKey,
+      playerBefore: playerBefore,
+      playerAfter: playerAfter,
+      delta: playerAfter - playerBefore,
+      subBefore: subBefore,
+      subAfter: subAfter,
+      subDelta: subAfter - subBefore,
+      itemBefore: itemBefore,
+      itemAfter: itemAfter,
+      timeMs: timeMs,
+      targetSec: targetSec,
+      overtime: overtime,
+      overtimeShield: overtimeShield
+    };
+  }
+
+  function tagAttemptError(attemptId, tagId) {
+    if (!attemptId) return null;
+    const tag = getErrorTagById(tagId);
+    const meta = loadMeta();
+    const target = (meta.attemptLog || []).find(function (r) { return r.attemptId === attemptId; });
+    if (!target) return null;
+    target.errorTag = tag ? tag.id : '';
+    saveMeta(meta);
+    if (tag && global.SpireTelemetry && typeof global.SpireTelemetry.recordErrorTagEvent === 'function') {
+      try { global.SpireTelemetry.recordErrorTagEvent(attemptId, tag.id); } catch (e) {}
+    }
+    return tag;
+  }
+
+  function advanceReviewSeq() {
+    const meta = loadMeta();
+    meta.reviewSeq = (meta.reviewSeq || 0) + 1;
+    saveMeta(meta);
+    return meta.reviewSeq;
+  }
+
+  function getAnalyticsSummary() {
+    const meta = loadMeta();
+    const logs = meta.attemptLog || [];
+    const lLogs = logs.filter(function (x) { return x.skill === 'listening'; });
+    const rLogs = logs.filter(function (x) { return x.skill === 'reading'; });
+    const avgSec = function (arr) {
+      if (!arr.length) return 0;
+      const sum = arr.reduce(function (acc, x) { return acc + (Number(x.timeMs) || 0); }, 0);
+      return Number((sum / arr.length / 1000).toFixed(1));
+    };
+    const isEntryOvertime = function (x) {
+      const tSec = (Number(x.timeMs) || 0) / 1000;
+      const target = Number(x.targetSec) || getTargetSec(x.mode);
+      return Boolean(x.overtime || tSec > target);
+    };
+    const overtimeCount = logs.filter(isEntryOvertime).length;
+
+    const subskills = SUBSKILL_META.map(function (sm) {
+      const mLogs = logs.filter(function (x) { return x.mode === sm.mode; });
+      const attempts = mLogs.length;
+      const correct = mLogs.filter(function (x) { return x.correct; }).length;
+      const ot = mLogs.filter(function (x) { return x.overtime; }).length;
+      const targetSec = getTargetSec(sm.mode);
+      const aSec = avgSec(mLogs);
+      const subEloVal = Number(meta.subElo && meta.subElo[sm.mode]) || 1200;
+      return {
+        mode: sm.mode,
+        short: sm.short,
+        label: sm.label,
+        skill: sm.skill,
+        elo: subEloVal,
+        attempts: attempts,
+        correct: correct,
+        accuracy: attempts ? Math.round((correct / attempts) * 100) : null,
+        avgSec: aSec,
+        targetSec: targetSec,
+        avgRatio: attempts ? Number((aSec / targetSec).toFixed(2)) : null,
+        overtimeCount: ot
+      };
+    });
+
+    const quadrants = { fastAccurate: 0, slowAccurate: 0, fastWrong: 0, slowWrong: 0, points: [] };
+    logs.slice(0, 120).forEach(function (r, idx) {
+      const tSec = (Number(r.timeMs) || 0) / 1000;
+      const target = Number(r.targetSec) || getTargetSec(r.mode);
+      const ratio = Number((tSec / Math.max(1, target)).toFixed(2));
+      const isOver = Boolean(r.overtime || ratio > 1.0);
+      let qKey = 'fastAccurate';
+      if (r.correct && !isOver) { quadrants.fastAccurate++; qKey = 'fastAccurate'; }
+      else if (r.correct && isOver) { quadrants.slowAccurate++; qKey = 'slowAccurate'; }
+      else if (!r.correct && !isOver) { quadrants.fastWrong++; qKey = 'fastWrong'; }
+      else { quadrants.slowWrong++; qKey = 'slowWrong'; }
+
+      const sm = SUBSKILL_META.find(function (m) { return m.mode === r.mode; });
+      quadrants.points.push({
+        idx: idx,
+        mode: r.mode,
+        short: sm ? sm.short : r.mode,
+        skill: r.skill,
+        sourceTag: r.sourceTag || r.itemId,
+        correct: Boolean(r.correct),
+        overtime: isOver,
+        usedHint: Boolean(r.usedHint),
+        timeSec: Number(tSec.toFixed(1)),
+        targetSec: target,
+        ratio: ratio,
+        quadrant: qKey
+      });
+    });
+
+    // Generate concise automated diagnostic prescription
+    let diagnosis = '尚无足够作答记录：完成 3–5 题听读试炼后，此处将自动识别最弱子能力与速度-准确率失分象限。';
+    if (logs.length >= 1) {
+      const attempted = subskills.filter(function (s) { return s.attempts > 0; });
+      attempted.sort(function (a, b) { return (a.elo - b.elo) || ((a.accuracy || 0) - (b.accuracy || 0)); });
+      const weakest = attempted[0];
+      const strongest = attempted[attempted.length - 1];
+      const qCounts = [
+        { k: 'fastWrong', n: quadrants.fastWrong, tip: '失分集中在【快而马虎】区：建议提交前放慢 4–5 秒，重点核查单复数 -s、题干限定词（always/only）与转折后信息。' },
+        { k: 'slowWrong', n: quadrants.slowWrong, tip: '瓶颈位于【又慢又错】区：建议优先用「听词筑基」夯实高频拼写，并在阅读中严格执行“先扫定位词、再判同义替换”。' },
+        { k: 'slowAccurate', n: quadrants.slowAccurate, tip: '表现偏向【准但太慢】区：理解力已达标，下一步请严格对照右上角计时条练速读扫词与一次盲听直出。' }
+      ].sort(function (a, b) { return b.n - a.n; });
+
+      const parts = [];
+      if (weakest) {
+        parts.push('当前最需补强子项：【' + weakest.label + '】（子 Elo ' + weakest.elo + '，正确率 ' + weakest.accuracy + '%，均时 ' + weakest.avgSec + 's/' + weakest.targetSec + 's）');
+      }
+      if (strongest && strongest !== weakest && strongest.attempts >= 1) {
+        parts.push('优势维度：【' + strongest.label + '】（子 Elo ' + strongest.elo + '）');
+      }
+      if (qCounts[0].n > 0) parts.push(qCounts[0].tip);
+      else parts.push('目前作答均落入【又快又准】理想象限，可尝试更高分数段或开启 AI 实时推演冲刺 7.0+！');
+      diagnosis = parts.join('；');
+    }
+
+    // A/B Cognitive Load Comparison (roguelike vs focus)
+    const calcModeCohort = function (pm) {
+      const arr = logs.filter(function (x) {
+        const entryPm = x.playMode === 'focus' ? 'focus' : 'roguelike';
+        return entryPm === pm;
+      });
+      const n = arr.length;
+      const okN = arr.filter(function (x) { return x.correct; }).length;
+      const otN = arr.filter(isEntryOvertime).length;
+      return {
+        playMode: pm,
+        label: PLAY_MODES[pm].label,
+        count: n,
+        correct: okN,
+        accuracy: n ? Math.round((okN / n) * 100) : null,
+        avgSec: avgSec(arr),
+        overtimeRate: n ? Math.round((otN / n) * 100) : 0
+      };
+    };
+    const abComparison = {
+      roguelike: calcModeCohort('roguelike'),
+      focus: calcModeCohort('focus')
+    };
+
+    // Metacognitive Error-Attribution Report (30-question milestone + instant preview)
+    const wrongLogs = logs.filter(function (x) { return !x.correct; });
+    const taggedLogs = logs.filter(function (x) { return Boolean(x.errorTag && getErrorTagById(x.errorTag)); });
+    const tagCounts = {};
+    taggedLogs.forEach(function (x) {
+      tagCounts[x.errorTag] = (tagCounts[x.errorTag] || 0) + 1;
+    });
+    const ranking = Object.keys(tagCounts).map(function (tid) {
+      const def = getErrorTagById(tid);
+      const cnt = tagCounts[tid];
+      return {
+        id: tid,
+        label: def ? def.label : tid,
+        skill: def ? def.skill : 'both',
+        count: cnt,
+        sharePct: taggedLogs.length ? Math.round((cnt / taggedLogs.length) * 100) : 0,
+        advice: def ? def.advice : ''
+      };
+    }).sort(function (a, b) { return b.count - a.count; });
+
+    const milestoneTarget = 30;
+    const reportUnlocked = logs.length >= milestoneTarget || taggedLogs.length >= 8;
+    let errorSummaryText = '答错后点击 1 秒「错因标签」完成元认知自检，累计 30 题（或标注 8 道错题）即可解锁完整个人雅思听读弱点诊断报告。';
+    if (ranking.length) {
+      const top = ranking[0];
+      const second = ranking[1];
+      errorSummaryText = '头号失分根因：【' + top.label + '】（占已标注错题 ' + top.sharePct + '%，' + top.count + ' 次）' +
+        (second ? ('；次要根因：【' + second.label + '】（' + second.sharePct + '%）') : '') +
+        '。靶向建议：' + top.advice;
+    }
+    const errorReport = {
+      milestoneTarget: milestoneTarget,
+      totalAttempts: logs.length,
+      progressPct: Math.min(100, Math.round((logs.length / milestoneTarget) * 100)),
+      totalWrong: wrongLogs.length,
+      taggedCount: taggedLogs.length,
+      unlocked: reportUnlocked,
+      ranking: ranking,
+      summaryText: errorSummaryText
+    };
+
+    return {
+      totalAttempts: logs.length,
+      playMode: meta.playMode || 'roguelike',
+      listeningElo: meta.elo.listening,
+      readingElo: meta.elo.reading,
+      listeningBand: estimateBand(meta.listeningCorrect, meta.listeningTotal, meta.elo.listening),
+      readingBand: estimateBand(meta.readingCorrect, meta.readingTotal, meta.elo.reading),
+      listeningAvgSec: avgSec(lLogs),
+      readingAvgSec: avgSec(rLogs),
+      overtimeRate: logs.length ? Math.round((overtimeCount / logs.length) * 100) : 0,
+      calibratedItems: Object.keys(meta.itemRatings || {}).length,
+      subskills: subskills,
+      quadrants: quadrants,
+      abComparison: abComparison,
+      errorReport: errorReport,
+      diagnosis: diagnosis,
+      recentLogs: logs.slice(0, 40)
+    };
+  }
+
+  function exportWeaknessReportMarkdown() {
+    const meta = loadMeta();
+    const rInfo = getRealmInfo(meta.cultivationXp);
+    const s = getAnalyticsSummary();
+    const lines = [
+      '# 词境飞升 · 个人雅思听读弱点诊断报告',
+      '',
+      '- 生成日期：' + new Date().toISOString().slice(0, 10),
+      '- 当前境界：**' + rInfo.realm.name + '**（累计 ' + rInfo.xp + ' 修为 · 总作答 ' + s.totalAttempts + ' 题）',
+      '- 综合能力：听力 Elo **' + s.listeningElo + '**（' + s.listeningBand + '，均时 ' + s.listeningAvgSec + 's） / 阅读 Elo **' + s.readingElo + '**（' + s.readingBand + '，均时 ' + s.readingAvgSec + 's）',
+      '- 超时作答占比：**' + s.overtimeRate + '%**（又快又准 ' + s.quadrants.fastAccurate + ' / 准但太慢 ' + s.quadrants.slowAccurate + ' / 快而马虎 ' + s.quadrants.fastWrong + ' / 又慢又错 ' + s.quadrants.slowWrong + '）',
+      '',
+      '## 一、七维子能力画像',
+      '| 维度 | 子 Elo | 正确率 | 均时 / 目标 | 作答数 |',
+      '| :--- | :---: | :---: | :---: | :---: |'
+    ];
+    s.subskills.forEach(function (sub) {
+      lines.push('| ' + sub.label + ' | ' + sub.elo + ' | ' + (sub.attempts ? (sub.accuracy + '%') : '待测') + ' | ' + (sub.attempts ? (sub.avgSec + 's / ' + sub.targetSec + 's') : ('- / ' + sub.targetSec + 's')) + ' | ' + sub.attempts + ' |');
+    });
+    lines.push('', '## 二、认知负荷 A/B 模式对照', '| 模式 | 样本量 | 正确率 | 均时 | 超时率 |', '| :--- | :---: | :---: | :---: | :---: |');
+    [s.abComparison.roguelike, s.abComparison.focus].forEach(function (c) {
+      lines.push('| ' + c.label + ' | ' + c.count + ' | ' + (c.count ? (c.accuracy + '%') : '-') + ' | ' + (c.count ? (c.avgSec + 's') : '-') + ' | ' + (c.count ? (c.overtimeRate + '%') : '-') + ' |');
+    });
+    lines.push('', '## 三、元认知错因归因与靶向处方');
+    lines.push('> ' + s.errorReport.summaryText, '');
+    if (s.errorReport.ranking.length) {
+      lines.push('| 错因标签 | 次数 | 占比 | 靶向改进建议 |', '| :--- | :---: | :---: | :--- |');
+      s.errorReport.ranking.forEach(function (rk) {
+        lines.push('| ' + rk.label + ' | ' + rk.count + ' | ' + rk.sharePct + '% | ' + rk.advice + ' |');
+      });
+    }
+    lines.push('', '> 智能综合诊断：' + s.diagnosis);
+    return lines.join('\n');
+  }
+
+  function exportAttemptLogJson() {
+    const meta = loadMeta();
+    const s = getAnalyticsSummary();
+    return JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      realm: getRealmInfo(meta.cultivationXp).realm.name,
+      playMode: meta.playMode || 'roguelike',
+      elo: meta.elo,
+      subElo: meta.subElo,
+      abComparison: s.abComparison,
+      errorReport: s.errorReport,
+      itemRatings: meta.itemRatings,
+      attemptLog: meta.attemptLog
+    }, null, 2);
+  }
+
+  function exportAttemptLogCsv() {
+    const meta = loadMeta();
+    const esc = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    const header = ['timestamp', 'attemptId', 'runId', 'floor', 'playMode', 'mode', 'skill', 'itemId', 'sourceTag', 'correct', 'timeMs', 'targetSec', 'overtime', 'overtimeShield', 'usedHint', 'errorTag', 'playerEloBefore', 'playerEloAfter', 'subEloAfter', 'itemEloBefore', 'itemEloAfter', 'userAnswer', 'correctAnswer'];
+    const rows = [header.join(',')];
+    (meta.attemptLog || []).forEach(function (r) {
+      rows.push([
+        r.ts, r.attemptId || '', r.runId, r.floor, r.playMode || 'roguelike', r.mode, r.skill, r.itemId, r.sourceTag,
+        r.correct ? 1 : 0, r.timeMs, r.targetSec, r.overtime ? 1 : 0, r.overtimeShield || 0, r.usedHint ? 1 : 0, r.errorTag || '',
+        r.playerEloBefore, r.playerEloAfter, typeof r.subEloAfter === 'number' ? r.subEloAfter : '',
+        r.itemEloBefore, r.itemEloAfter,
+        r.userAnswer, r.correctAnswer
+      ].map(esc).join(','));
+    });
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
+  function normalizeSpelling(str) {
+    return String(str || '').toLowerCase().replace(/[£$€,\.\-\?!'"’‘]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function checkDictationAnswer(userInput, acceptedAnswers) {
+    const clean = normalizeSpelling(userInput);
+    if (!clean) return false;
+    return (acceptedAnswers || []).some(function (ans) { return normalizeSpelling(ans) === clean; });
+  }
+
+  function buildSpellingDiff(userInput, correctAnswer) {
+    const u = String(userInput || '').trim();
+    const c = String(correctAnswer || '').trim();
+    if (!u) return '<span class="diff-miss">(未作答)</span> → <span class="diff-ok">' + escapeHtml(c) + '</span>';
+    const maxLen = Math.max(u.length, c.length);
+    let uHtml = '';
+    for (let i = 0; i < maxLen; i++) {
+      const uc = u[i] || '';
+      const cc = c[i] || '';
+      if (uc.toLowerCase() === cc.toLowerCase() && uc) uHtml += '<span class="diff-ok">' + escapeHtml(uc) + '</span>';
+      else if (uc) uHtml += '<span class="diff-bad">' + escapeHtml(uc) + '</span>';
+      else uHtml += '<span class="diff-miss">_</span>';
+    }
+    return uHtml + ' <span class="diff-arrow">→</span> <strong class="diff-target">' + escapeHtml(c) + '</strong>';
+  }
+
+  function hasDoubleLetter(word) { return /([a-zA-Z])\1/.test(String(word || '')); }
+
+  function buildDoubleLetterMask(word) {
+    const chars = String(word || '').split('');
+    return chars.map(function (ch, idx) {
+      if (ch === ' ') return ' ';
+      const prev = chars[idx - 1] && chars[idx - 1].toLowerCase() === ch.toLowerCase();
+      const next = chars[idx + 1] && chars[idx + 1].toLowerCase() === ch.toLowerCase();
+      if (prev || next) return ch.toUpperCase();
+      if (idx === 0) return ch;
+      return '·';
+    }).join('');
+  }
+
+  let uidSeq = 1;
+  function makeCardInstance(cardId, upgraded) {
+    return { uid: 'c_' + Date.now().toString(36) + '_' + (uidSeq++), id: cardId, upgraded: Boolean(upgraded) };
+  }
+
+  function getCardDef(inst) {
+    const base = global.SpireData.CARDS[inst.id];
+    if (!base) return null;
+    return {
+      uid: inst.uid, id: base.id, upgraded: Boolean(inst.upgraded),
+      name: inst.upgraded ? base.upName : base.name, en: base.en,
+      cost: base.cost, type: base.type, rarity: base.rarity,
+      skillTag: base.skillTag, art: base.art,
+      desc: inst.upgraded ? base.upDesc : base.desc,
+      effect: inst.upgraded ? base.upEffect : base.effect
+    };
+  }
+
+  function draftRewardCards(count, guaranteeRare) {
+    const allIds = Object.keys(global.SpireData.CARDS).filter(function (id) { return global.SpireData.CARDS[id].rarity !== 'starter'; });
+    const rareIds = allIds.filter(function (id) { const r = global.SpireData.CARDS[id].rarity; return r === 'rare' || r === 'legendary'; });
+    const picked = [];
+    if (guaranteeRare && rareIds.length) picked.push(pickRandom(rareIds));
+    const shuffled = shuffle(allIds);
+    for (let i = 0; i < shuffled.length && picked.length < count; i++) {
+      if (!picked.includes(shuffled[i])) picked.push(shuffled[i]);
+    }
+    return picked.map(function (id) { return makeCardInstance(id, false); });
+  }
+
+  const ROOM_META = {
+    listening_dictation: { label: '闻道听音', short: '听写', skill: 'listening', desc: '听力 Part 1/4 拼写、复数与数字陷阱试炼，胜后增进修为', color: '#2589bd' },
+    listening_distractor: { label: '破妄辩音', short: '干扰', skill: 'listening', desc: '听力 Part 2/3 转折反水盲听拦截试炼', color: '#2589bd' },
+    listening_map: { label: '八卦寻踪', short: '地图', skill: 'listening', desc: '听力 Part 2 二维空间方位布阵试炼', color: '#2589bd' },
+    reading_tfng: { label: '明镜判真', short: 'T/F/NG', skill: 'reading', desc: '阅读学术原文举证天雷与 T/F/NG 判真', color: '#148f77' },
+    reading_synonym: { label: '万象同义', short: '同义', skill: 'reading', desc: '疾速配对剑雅同义替换，逐层击破阵眼', color: '#148f77' },
+    reading_heading: { label: '提纲挈领', short: '主旨', skill: 'reading', desc: '阅读段落大意速配（List of Headings）', color: '#148f77' },
+    reading_summary: { label: '摘要精填', short: '摘要', skill: 'reading', desc: '雅思阅读摘要填空（词库/原文原词）与段落信息匹配双修试炼', color: '#148f77' },
+    elite: { label: '心魔劫', short: '心魔', skill: 'mixed', desc: '高阶间隔复仇试炼：按到期节奏唤出旧错题，斩灭必得灵宝与大量修为！', color: '#d64933' },
+    event: { label: '仙缘奇遇', short: '仙缘', skill: 'neutral', desc: '秘境奇遇抉择，机缘与考验并存', color: '#7c52c9' },
+    shop: { label: '灵宝坊市', short: '坊市', skill: 'neutral', desc: '消耗灵石购置仙法、法宝、仙丹或化去冗牌', color: '#c9851e' },
+    rest: { label: '灵泉洞府', short: '洞府', skill: 'neutral', desc: '打坐调息回血增修为，或以丹火淬炼仙法升级（+）', color: '#148f77' },
+    boss: { label: '渡劫天台', short: '天劫', skill: 'mixed', desc: '三重听读混合飞升雷劫首领战', color: '#d64933' }
+  };
+
+  function generateSpireMap() {
+    const rows = [];
+    const templates = [
+      ['listening_dictation', 'reading_tfng', 'reading_summary'],
+      ['listening_distractor', 'reading_heading', 'listening_map'],
+      ['reading_synonym', 'event', 'listening_dictation'],
+      ['elite', 'reading_summary', 'reading_heading'],
+      ['shop', 'event', 'listening_map'],
+      ['reading_synonym', 'listening_distractor', 'reading_tfng'],
+      ['elite', 'reading_summary', 'elite'],
+      ['reading_heading', 'listening_map', 'shop'],
+      ['rest', 'shop']
+    ];
+
+    for (let r = 0; r < templates.length; r++) {
+      const floor = r + 1;
+      const types = (r === 0 || r === 8) ? templates[r].slice() : shuffle(templates[r]);
+      rows.push(types.map(function (type, col) {
+        return { id: 'f' + floor + '_c' + col, floor: floor, col: col, colCount: types.length, type: type, nextIds: [] };
+      }));
+    }
+
+    rows.push([{ id: 'f10_boss', floor: 10, col: 0, colCount: 1, type: 'boss', bossId: pickRandom(global.SpireData.BOSSES).id, nextIds: [] }]);
+
+    for (let r = 0; r < rows.length - 1; r++) {
+      const cur = rows[r];
+      const nxt = rows[r + 1];
+      const incomingCount = {};
+      nxt.forEach(function (n) { incomingCount[n.id] = 0; });
+
+      cur.forEach(function (node, i) {
+        if (nxt.length === 1) { node.nextIds.push(nxt[0].id); incomingCount[nxt[0].id]++; return; }
+        const ratio = cur.length === 1 ? 0.5 : i / (cur.length - 1);
+        const targetIdx = Math.round(ratio * (nxt.length - 1));
+        const candidates = [targetIdx];
+        if (targetIdx - 1 >= 0 && Math.random() < 0.55) candidates.push(targetIdx - 1);
+        if (targetIdx + 1 < nxt.length && Math.random() < 0.55) candidates.push(targetIdx + 1);
+        Array.from(new Set(candidates)).sort(function (a, b) { return a - b; }).forEach(function (ci) {
+          node.nextIds.push(nxt[ci].id); incomingCount[nxt[ci].id]++;
+        });
+      });
+
+      nxt.forEach(function (n, j) {
+        if (incomingCount[n.id] === 0) {
+          const parentIdx = Math.min(cur.length - 1, Math.round((j / Math.max(1, nxt.length - 1)) * (cur.length - 1)));
+          if (!cur[parentIdx].nextIds.includes(n.id)) cur[parentIdx].nextIds.push(n.id);
+        }
+      });
+    }
+    return rows;
+  }
+
+  function createNewRun(archetypeId) {
+    const data = global.SpireData;
+    const arch = data.ARCHETYPES.find(function (a) { return a.id === archetypeId; }) || data.ARCHETYPES[2];
+    const meta = loadMeta();
+    meta.totalRuns++;
+    // New run advances reviewSeq so previously missed items become due for true cross-session spaced review
+    meta.reviewSeq = (meta.reviewSeq || 0) + 2;
+    saveMeta(meta);
+
+    const realm = getRealmInfo(meta.cultivationXp).realm;
+    const startHp = arch.hp + realm.hpBonus;
+    const atkHalf = Math.floor(realm.atkBonus / 2);
+
+    const run = {
+      id: 'run_' + Date.now(),
+      playMode: meta.playMode || 'roguelike',
+      archetypeId: arch.id,
+      archetypeName: arch.name,
+      hp: startHp,
+      maxHp: startHp,
+      shield: 0,
+      gold: arch.gold,
+      floor: 0,
+      combo: 0,
+      maxCombo: 0,
+      listeningBonus: arch.listeningBonus + (realm.atkBonus - atkHalf),
+      readingBonus: arch.readingBonus + atkHalf,
+      relics: [arch.startRelic],
+      potions: arch.startPotions.slice(),
+      deck: arch.starterDeck.map(function (cid) { return makeCardInstance(cid, false); }),
+      map: generateSpireMap(),
+      currentNodeId: null,
+      visitedIds: [],
+      usedIds: [],
+      preferLatest: true,
+      runStats: {
+        listeningCorrect: 0, listeningTotal: 0,
+        readingCorrect: 0, readingTotal: 0,
+        damageDealt: 0, crits: 0, cardsPlayed: 0,
+        roomsCleared: 0, nemesisDefeated: 0, xpGained: 0
+      },
+      status: 'map'
+    };
+    saveRun(run);
+    return run;
+  }
+
+  function getNodeById(run, nodeId) {
+    for (let r = 0; r < run.map.length; r++) {
+      for (let c = 0; c < run.map[r].length; c++) {
+        if (run.map[r][c].id === nodeId) return run.map[r][c];
+      }
+    }
+    return null;
+  }
+
+  function getSelectableNodeIds(run) {
+    if (!run || run.status !== 'map') return [];
+    if (!run.currentNodeId) return run.map[0].map(function (n) { return n.id; });
+    const cur = getNodeById(run, run.currentNodeId);
+    return cur ? cur.nextIds.slice() : [];
+  }
+
+  function hasRelic(run, relicId) { return Boolean(run && Array.isArray(run.relics) && run.relics.includes(relicId)); }
+
+  function addRelic(run, relicId) {
+    if (!run.relics.includes(relicId) && global.SpireData.RELICS[relicId]) { run.relics.push(relicId); return true; }
+    return false;
+  }
+
+  function getUnownedRelics(run) { return Object.keys(global.SpireData.RELICS).filter(function (id) { return !run.relics.includes(id); }); }
+
+  function addPotion(run, potionId) {
+    if (run.potions.length >= 4) return false;
+    if (global.SpireData.POTIONS[potionId]) { run.potions.push(potionId); return true; }
+    return false;
+  }
+
+  function recordParaphrase(stem, match, topic) {
+    if (!stem || !match) return;
+    const meta = loadMeta();
+    const exists = meta.paraphraseArchive.some(function (p) { return p.stem.toLowerCase() === String(stem).toLowerCase() && p.match.toLowerCase() === String(match).toLowerCase(); });
+    if (!exists) {
+      meta.paraphraseArchive.unshift({ stem: String(stem), match: String(match), topic: String(topic || '听阅高频'), date: new Date().toISOString().slice(0, 10) });
+      if (meta.paraphraseArchive.length > 80) meta.paraphraseArchive.length = 80;
+      saveMeta(meta);
+    }
+  }
+
+  /* ==================== Spaced-Repetition Nemesis System (心魔录) ==================== */
+  function getBankByMode(mode) {
+    const data = global.SpireData;
+    if (mode === 'listening_dictation') return data.DICTATION_BANK || [];
+    if (mode === 'listening_distractor') return data.DISTRACTOR_BANK || [];
+    if (mode === 'listening_map') return data.MAP_BANK || [];
+    if (mode === 'reading_tfng') return data.TFNG_BANK || [];
+    if (mode === 'reading_synonym') return data.SYNONYM_BANK || [];
+    if (mode === 'reading_heading') return data.HEADING_BANK || [];
+    if (mode === 'reading_summary') return data.SUMMARY_BANK || [];
+    return [];
+  }
+
+  function resolveNemesisItem(nem) {
+    if (!nem) return null;
+    if (nem.snapshot && typeof nem.snapshot === 'object') {
+      return Object.assign({}, nem.snapshot, {
+        isNemesisRevenge: true,
+        nemesisKey: nem.key,
+        initialSubIndex: typeof nem.subIndex === 'number' ? nem.subIndex : 0
+      });
+    }
+    const bank = getBankByMode(nem.mode);
+    const lookupId = nem.parentId || String(nem.itemId || '').split('#')[0];
+    const found = bank.find(function (b) { return b.id === lookupId; });
+    if (!found) return null;
+    let subIdx = typeof nem.subIndex === 'number' ? nem.subIndex : 0;
+    if (nem.mode === 'reading_tfng' && Array.isArray(found.claims) && subIdx >= found.claims.length) subIdx = 0;
+    if (nem.mode === 'listening_map' && Array.isArray(found.missions) && subIdx >= found.missions.length) subIdx = 0;
+    if (nem.mode === 'reading_summary' && Array.isArray(found.tasks) && subIdx >= found.tasks.length) subIdx = 0;
+    return Object.assign({}, found, {
+      isNemesisRevenge: true,
+      nemesisKey: nem.key,
+      initialSubIndex: subIdx
+    });
+  }
+
+  function recordMistake(entry) {
+    const meta = loadMeta();
+    const itemId = String(entry.itemId || '');
+    const key = entry.mode + ':' + itemId;
+    const dueAfterSeq = (meta.reviewSeq || 0) + 1; // Spaced: eligible in next room, never immediately back-to-back
+
+    // Keep compact snapshot for AI-generated items so they can be replayed cleanly
+    let snapshot = null;
+    if (entry.itemSnapshot && entry.itemSnapshot.isAiGenerated) {
+      try { snapshot = JSON.parse(JSON.stringify(entry.itemSnapshot)); } catch (e) { snapshot = null; }
+    }
+
+    const existing = meta.nemesisPool.find(function (m) { return m.key === key; });
+    if (existing) {
+      existing.hitsRemaining = 3;
+      existing.lastUserAnswer = entry.userAnswer || '';
+      existing.lastMissedAt = new Date().toISOString().slice(0, 10);
+      existing.dueAfterSeq = dueAfterSeq;
+      if (typeof entry.subIndex === 'number') existing.subIndex = entry.subIndex;
+      if (entry.parentId) existing.parentId = entry.parentId;
+      if (snapshot) existing.snapshot = snapshot;
+    } else {
+      meta.nemesisPool.unshift({
+        key: key,
+        mode: entry.mode,
+        itemId: itemId,
+        parentId: entry.parentId || itemId.split('#')[0],
+        subIndex: typeof entry.subIndex === 'number' ? entry.subIndex : 0,
+        label: entry.label || '错题心魔',
+        trap: entry.trap || '',
+        correctAnswer: entry.correctAnswer || '',
+        lastUserAnswer: entry.userAnswer || '',
+        paraphrase: entry.paraphrase || null,
+        snapshot: snapshot,
+        hitsRemaining: 3,
+        dueAfterSeq: dueAfterSeq,
+        lastMissedAt: new Date().toISOString().slice(0, 10)
+      });
+      if (meta.nemesisPool.length > 60) meta.nemesisPool.length = 60;
+    }
+    if (entry.paraphrase && entry.paraphrase.stem && entry.paraphrase.match) {
+      recordParaphrase(entry.paraphrase.stem, entry.paraphrase.match, entry.trap || '心魔替换');
+    }
+    saveMeta(meta);
+  }
+
+  function progressNemesis(mode, itemId) {
+    if (!mode || !itemId) return { wasNemesis: false, sealed: false, remaining: 0 };
+    const meta = loadMeta();
+    const exactKey = mode + ':' + itemId;
+    const parentId = String(itemId).split('#')[0];
+    const legacyKey = mode + ':' + parentId;
+
+    let idx = meta.nemesisPool.findIndex(function (m) { return m.key === exactKey; });
+    if (idx < 0 && legacyKey !== exactKey) {
+      // Backward compatibility for legacy saved keys without #subIndex
+      idx = meta.nemesisPool.findIndex(function (m) { return m.key === legacyKey; });
+    }
+    if (idx < 0) return { wasNemesis: false, sealed: false, remaining: 0 };
+
+    meta.nemesisPool[idx].hitsRemaining -= 1;
+    let sealed = false;
+    let remaining = Math.max(0, meta.nemesisPool[idx].hitsRemaining);
+    if (meta.nemesisPool[idx].hitsRemaining <= 0) {
+      meta.nemesisPool.splice(idx, 1);
+      meta.sealedCount = (meta.sealedCount || 0) + 1;
+      sealed = true;
+    } else {
+      // Expanding spaced interval: 2 rooms after 1st win, 3 rooms after 2nd win
+      const gap = remaining === 2 ? 2 : 3;
+      meta.nemesisPool[idx].dueAfterSeq = (meta.reviewSeq || 0) + gap;
+      meta.nemesisPool[idx].lastWonAt = new Date().toISOString().slice(0, 10);
+    }
+    saveMeta(meta);
+    return { wasNemesis: true, sealed: sealed, remaining: remaining };
+  }
+
+  function getDueNemeses(mode, excludeKeys, ignoreSpacing) {
+    const meta = loadMeta();
+    const seq = meta.reviewSeq || 0;
+    const blocked = Array.isArray(excludeKeys) ? excludeKeys : [];
+    const results = [];
+    for (let i = 0; i < meta.nemesisPool.length; i++) {
+      const m = meta.nemesisPool[i];
+      if (mode && m.mode !== mode) continue;
+      if (blocked.includes(m.key)) continue;
+      if (!ignoreSpacing && typeof m.dueAfterSeq === 'number' && seq < m.dueAfterSeq) continue;
+      const resolved = resolveNemesisItem(m);
+      if (resolved) results.push({ nem: m, item: resolved });
+    }
+    return results;
+  }
+
+  function recordRecentItem(meta, id) {
+    if (!id) return;
+    meta.recentItemIds = (meta.recentItemIds || []).filter(function (x) { return x !== id; });
+    meta.recentItemIds.unshift(id);
+    if (meta.recentItemIds.length > 26) meta.recentItemIds.length = 26;
+  }
+
+  function pickFromBank(run, mode, preferNemesis, options) {
+    const opts = options || {};
+    const excludeNemesisKeys = Array.isArray(opts.excludeNemesisKeys) ? opts.excludeNemesisKeys : [];
+    const meta = loadMeta();
+    const bank = getBankByMode(mode);
+
+    // 1. Spaced-repetition Nemesis selection:
+    //    - In elite (preferNemesis=true): pick any DUE resolvable nemesis not already played in this combat;
+    //      fallback to any resolvable non-excluded nemesis only if none is due yet (still never repeating same fight!)
+    //    - In normal rooms: 30% chance to weave in a DUE nemesis for natural spaced review!
+    if (meta.nemesisPool.length) {
+      const shouldTryNemesis = preferNemesis || Math.random() < 0.30;
+      if (shouldTryNemesis) {
+        let due = getDueNemeses(mode, excludeNemesisKeys, false);
+        if (!due.length && preferNemesis) {
+          due = getDueNemeses(mode, excludeNemesisKeys, true);
+        }
+        if (due.length) {
+          const picked = pickRandom(due);
+          return picked.item;
+        }
+      }
+    }
+
+    if (!bank.length) return null;
+
+    // 2. Cross-run + within-run freshness filter:
+    //    Priority: fresh latest (C19-21) -> fresh classic -> any latest -> any unused
+    const unusedInRun = bank.filter(function (b) { return !run.usedIds.includes(b.id); });
+    const basePool = unusedInRun.length ? unusedInRun : bank;
+
+    const preferLatest = run.preferLatest !== false;
+    const recentSet = new Set(meta.recentItemIds || []);
+    const freshLatest = preferLatest ? basePool.filter(function (b) { return b.isLatest && !recentSet.has(b.id); }) : [];
+    const freshAll = basePool.filter(function (b) { return !recentSet.has(b.id); });
+    const anyLatest = preferLatest ? basePool.filter(function (b) { return b.isLatest; }) : [];
+    const candidatePool = freshLatest.length ? freshLatest : (freshAll.length ? freshAll : (anyLatest.length ? anyLatest : basePool));
+
+    // 3. Elo-adaptive weighted selection (prefer items near player's current skill Elo + exploration jitter)
+    const skill = String(mode).startsWith('listening') ? 'listening' : 'reading';
+    const playerElo = Number(meta.elo[skill]) || 1200;
+    const weighted = candidatePool.map(function (b) {
+      const iElo = getItemElo(meta, mode + ':' + b.id, b.band);
+      const diff = Math.abs(iElo - playerElo);
+      const w = 1 / (1 + diff / 220);
+      return { item: b, weight: w };
+    });
+
+    const totalW = weighted.reduce(function (acc, x) { return acc + x.weight; }, 0);
+    let r = Math.random() * totalW;
+    let chosen = weighted[0].item;
+    for (let i = 0; i < weighted.length; i++) {
+      r -= weighted[i].weight;
+      if (r <= 0) { chosen = weighted[i].item; break; }
+    }
+
+    if (chosen) {
+      if (!run.usedIds.includes(chosen.id)) run.usedIds.push(chosen.id);
+      recordRecentItem(meta, chosen.id);
+      saveMeta(meta);
+    }
+    return chosen ? Object.assign({}, chosen) : null;
+  }
+
+  function computeEnemyIntent(enemy, turnIndex) {
+    const pattern = enemy.pattern || ['attack', 'shield', 'heavy'];
+    const kind = pattern[turnIndex % pattern.length];
+    if (kind === 'heavy') return { kind: 'heavy', dmg: Math.round(enemy.atk * 1.45), shield: 0, label: '天劫重击 ' + Math.round(enemy.atk * 1.45) };
+    if (kind === 'shield') {
+      const blk = Math.round(enemy.atk * 1.1);
+      return { kind: 'shield', dmg: Math.round(enemy.atk * 0.72), shield: blk, label: '灵盾 +' + blk + ' / 反击 ' + Math.round(enemy.atk * 0.72) };
+    }
+    if (kind === 'weaken') return { kind: 'weaken', dmg: enemy.atk, shield: 0, weaken: 2, label: '心神扰乱 + ' + enemy.atk };
+    return { kind: 'attack', dmg: enemy.atk, shield: 0, label: '妖气反击 ' + enemy.atk };
+  }
+
+  function getTribulationScale(metaOverride) {
+    const meta = metaOverride || loadMeta();
+    const realm = getRealmInfo(meta.cultivationXp).realm;
+    const avgElo = ((Number(meta.elo.listening) || 1200) + (Number(meta.elo.reading) || 1200)) / 2;
+    const eloFactor = 1 + Math.max(0, (avgElo - 1250) / 2200);
+    return Number(((realm.tribulationScale || 1.0) * eloFactor).toFixed(2));
+  }
+
+  function buildEnemyForNode(run, node) {
+    const data = global.SpireData;
+    const meta = loadMeta();
+    const floorScale = 1 + (node.floor - 1) * 0.09;
+    const tribScale = getTribulationScale(meta);
+
+    if (node.type === 'boss') {
+      const boss = data.BOSSES.find(function (b) { return b.id === node.bossId; }) || data.BOSSES[0];
+      const maxHp = Math.round(boss.hp * tribScale);
+      const atk = Math.round(boss.atk * Math.sqrt(tribScale));
+      return {
+        id: boss.id, name: boss.name, subtitle: boss.subtitle,
+        portrait: boss.portrait || '', icon: boss.icon || 'sphinx', isBoss: true, isElite: false,
+        maxHp: maxHp, hp: maxHp, shield: 0, atk: atk, tribulationScale: tribScale,
+        vulnerable: 0, pattern: boss.pattern,
+        phases: boss.phases.slice(), phaseIndex: 0,
+        badge: '渡劫天台首领 · 劫强 ×' + tribScale.toFixed(2), desc: boss.desc
+      };
+    }
+
+    let combatMode = node.type;
+    const isElite = node.type === 'elite';
+    if (isElite) {
+      const dueAll = getDueNemeses(null, [], false);
+      const validEliteModes = ['listening_dictation', 'listening_distractor', 'listening_map', 'reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary'];
+      const dueModes = dueAll.map(function (x) { return x.nem.mode; }).filter(function (m) { return validEliteModes.includes(m); });
+      if (dueModes.length) {
+        combatMode = pickRandom(dueModes);
+      } else {
+        const anyResolvable = getDueNemeses(null, [], true).map(function (x) { return x.nem.mode; }).filter(function (m) { return validEliteModes.includes(m); });
+        combatMode = anyResolvable.length ? pickRandom(anyResolvable) : pickRandom(validEliteModes);
+      }
+    }
+
+    const roster = data.ENEMIES[combatMode] || data.ENEMIES.listening_dictation;
+    const tpl = pickRandom(roster);
+    const maxHp = Math.round(tpl.hp * floorScale * tribScale * (isElite ? 1.38 : 1));
+    const atk = Math.round(tpl.atk * (1 + (node.floor - 1) * 0.05) * Math.sqrt(tribScale) * (isElite ? 1.24 : 1));
+
+    return {
+      id: tpl.id,
+      name: isElite ? ('心魔大妖 · ' + tpl.name) : tpl.name,
+      subtitle: tpl.subtitle, portrait: '', icon: tpl.icon,
+      isBoss: false, isElite: isElite, combatMode: combatMode,
+      maxHp: maxHp, hp: maxHp, shield: isElite ? Math.round(12 * tribScale) : 0, atk: atk,
+      tribulationScale: tribScale,
+      vulnerable: 0, pattern: tpl.pattern || ['attack', 'shield', 'heavy'],
+      badge: isElite ? ('心魔劫 · ' + ROOM_META[combatMode].short) : tpl.badge
+    };
+  }
+
+  function exportNotebookMarkdown() {
+    const meta = loadMeta();
+    const rInfo = getRealmInfo(meta.cultivationXp);
+    const stats = getAnalyticsSummary();
+    const lines = [
+      '> 当前修为：**' + rInfo.realm.name + '**（累计 ' + rInfo.xp + ' 修为 · 听力 Elo ' + stats.listeningElo + ' / 阅读 Elo ' + stats.readingElo + '）',
+      ''
+    ];
+    if (meta.nemesisPool.length) {
+      lines.push('### 心魔录（待斩错题）');
+      lines.push('| 试炼 | 陷阱/考点 | 误答 | 正确答案 | 剩余斩杀 |');
+      lines.push('| :--- | :--- | :--- | :--- | :---: |');
+      meta.nemesisPool.forEach(function (m) {
+        const ml = (ROOM_META[m.mode] && ROOM_META[m.mode].label) || m.mode;
+        lines.push(`| ${ml} | ${m.trap || m.label} | ${m.lastUserAnswer || '-'} | **${m.correctAnswer}** | ${m.hitsRemaining} |`);
+      });
+      lines.push('');
+    }
+    if (meta.paraphraseArchive.length) {
+      lines.push('### 同义真经（听阅替换）');
+      lines.push('| 题干关键词 | 原文 / 音频替换表达 | 话题 |');
+      lines.push('| :--- | :--- | :--- |');
+      meta.paraphraseArchive.slice(0, 30).forEach(function (p) { lines.push(`| ${p.stem} | ${p.match} | ${p.topic} |`); });
+    }
+    return lines.join('\n');
+  }
+
+  global.SpireEngine = {
+    ROOM_META: ROOM_META,
+    SUBSKILL_META: SUBSKILL_META,
+    TARGET_TIME_SEC: TARGET_TIME_SEC,
+    PLAY_MODES: PLAY_MODES,
+    ERROR_TAGS: ERROR_TAGS,
+    loadMeta: loadMeta, saveMeta: saveMeta,
+    loadRun: loadRun, saveRun: saveRun,
+    getPlayMode: getPlayMode,
+    setPlayMode: setPlayMode,
+    isPacePressureActive: isPacePressureActive,
+    calcOvertimeShieldGain: calcOvertimeShieldGain,
+    getErrorTagsForMode: getErrorTagsForMode,
+    getErrorTagById: getErrorTagById,
+    tagAttemptError: tagAttemptError,
+    getRealmInfo: getRealmInfo,
+    gainCultivation: gainCultivation,
+    getTribulationScale: getTribulationScale,
+    createNewRun: createNewRun,
+    makeCardInstance: makeCardInstance,
+    getCardDef: getCardDef,
+    draftRewardCards: draftRewardCards,
+    getNodeById: getNodeById,
+    getSelectableNodeIds: getSelectableNodeIds,
+    hasRelic: hasRelic, addRelic: addRelic, getUnownedRelics: getUnownedRelics,
+    addPotion: addPotion,
+    pickFromBank: pickFromBank,
+    getDueNemeses: getDueNemeses,
+    advanceReviewSeq: advanceReviewSeq,
+    computeEnemyIntent: computeEnemyIntent,
+    buildEnemyForNode: buildEnemyForNode,
+    recordParaphrase: recordParaphrase,
+    recordMistake: recordMistake,
+    progressNemesis: progressNemesis,
+    recordAttempt: recordAttempt,
+    getAnalyticsSummary: getAnalyticsSummary,
+    exportWeaknessReportMarkdown: exportWeaknessReportMarkdown,
+    exportAttemptLogJson: exportAttemptLogJson,
+    exportAttemptLogCsv: exportAttemptLogCsv,
+    bandToElo: bandToElo,
+    eloToBand: eloToBand,
+    getTargetSec: getTargetSec,
+    estimateBand: estimateBand,
+    checkDictationAnswer: checkDictationAnswer,
+    buildSpellingDiff: buildSpellingDiff,
+    hasDoubleLetter: hasDoubleLetter,
+    buildDoubleLetterMask: buildDoubleLetterMask,
+    exportNotebookMarkdown: exportNotebookMarkdown,
+    shuffle: shuffle, pickRandom: pickRandom, escapeHtml: escapeHtml
+  };
+})(window);

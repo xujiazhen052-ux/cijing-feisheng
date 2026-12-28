@@ -1,0 +1,255 @@
+(function (global) {
+  'use strict';
+
+  const UI = global.SpireUI;
+  const API = global.SpireAPI;
+  const Engine = global.SpireEngine;
+  if (!UI) return;
+
+  const $ = UI.$;
+  const state = UI.state;
+
+  function openCodexDialog() {
+    renderCodexContent();
+    $('codexDialog').showModal();
+  }
+
+  function renderCodexContent() {
+    document.querySelectorAll('[data-codex-tab]').forEach(function (b) {
+      const act = b.getAttribute('data-codex-tab') === state.codexTab;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    const meta = Engine.loadMeta();
+    const box = $('codexContent');
+    if (state.codexTab === 'nemesis') {
+      if (!meta.nemesisPool.length) {
+        box.innerHTML = '<p class="muted-note">道心澄明，心魔录当前为空。斗法中答错的题目会自动录入（含 AI 错题快照），按间隔复习机制在后续秘境重现，累计间隔斩胜 3 次即可彻底涤荡。</p>';
+        return;
+      }
+      const seq = meta.reviewSeq || 0;
+      box.innerHTML = '<table class="codex-table"><thead><tr><th>试炼</th><th>心魔考点</th><th>误答</th><th>真解</th><th>状态 / 待斩</th></tr></thead><tbody>' +
+        meta.nemesisPool.map(function (m) {
+          const ml = (Engine.ROOM_META[m.mode] && Engine.ROOM_META[m.mode].label) || m.mode;
+          const due = !(typeof m.dueAfterSeq === 'number' && seq < m.dueAfterSeq);
+          const statusLabel = due ? '已到期可复试' : ('间隔 ' + (m.dueAfterSeq - seq) + ' 境后重现');
+          const aiTag = m.snapshot ? ' · AI题' : '';
+          return '<tr><td>' + Engine.escapeHtml(ml + aiTag) + '</td><td>' + Engine.escapeHtml(m.trap || m.label) + '</td><td>' + Engine.escapeHtml(m.lastUserAnswer || '-') + '</td><td><strong>' + Engine.escapeHtml(m.correctAnswer) + '</strong></td><td>' + Engine.escapeHtml(statusLabel) + '（余 ' + m.hitsRemaining + ' 次）</td></tr>';
+        }).join('') + '</tbody></table>';
+    } else if (state.codexTab === 'analytics') {
+      const s = Engine.getAnalyticsSummary();
+      const kpiHtml =
+        '<div class="analytics-kpi-grid">' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">听力 Elo（估分）</div><div class="analytics-kpi-val">' + s.listeningElo + '</div><div class="analytics-kpi-sub">' + Engine.escapeHtml(s.listeningBand) + ' · 均时 ' + s.listeningAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">阅读 Elo（估分）</div><div class="analytics-kpi-val">' + s.readingElo + '</div><div class="analytics-kpi-sub">' + Engine.escapeHtml(s.readingBand) + ' · 均时 ' + s.readingAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">累计逐题日志</div><div class="analytics-kpi-val">' + s.totalAttempts + ' 条</div><div class="analytics-kpi-sub">已校准题数 ' + s.calibratedItems + ' 道</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">超时作答占比</div><div class="analytics-kpi-val">' + s.overtimeRate + '%</div><div class="analytics-kpi-sub">支持导出 CSV / JSON 复盘</div></div>' +
+        '</div>';
+      const chartsHtml = global.SpireCharts ? global.SpireCharts.buildDiagnosticMarkup(s) : '';
+
+      // A/B Cognitive Load Comparison Card (Roguelike vs Focus)
+      const ab = s.abComparison || { roguelike: { count: 0 }, focus: { count: 0 } };
+      const renderCohortCard = function (coh, badgeCls, icon) {
+        const has = coh.count > 0;
+        return '<div class="ab-cohort-col ' + badgeCls + '">' +
+          '<div class="ab-cohort-title">' + icon + ' ' + Engine.escapeHtml(coh.label) + ' <span class="ab-n">N = ' + coh.count + '</span></div>' +
+          '<div class="ab-metrics">' +
+            '<div><span>正确率</span><strong>' + (has ? (coh.accuracy + '%') : '待采样') + '</strong></div>' +
+            '<div><span>平均耗时</span><strong>' + (has ? (coh.avgSec + 's') : '-') + '</strong></div>' +
+            '<div><span>超时占比</span><strong>' + (has ? (coh.overtimeRate + '%') : '-') + '</strong></div>' +
+          '</div>' +
+        '</div>';
+      };
+      let abDeltaNote = '切换顶部「剑意肉鸽 / 清心试炼」收集双模式样本，即可在此直观对比游戏策略对正确率与作答速度的影响。';
+      if (ab.roguelike.count > 0 && ab.focus.count > 0) {
+        const accDiff = ab.roguelike.accuracy - ab.focus.accuracy;
+        const secDiff = Number((ab.roguelike.avgSec - ab.focus.avgSec).toFixed(1));
+        abDeltaNote = '实时对照差值（肉鸽 − 清心）：正确率 ' + (accDiff >= 0 ? '+' : '') + accDiff + '% · 均时 ' + (secDiff >= 0 ? '+' : '') + secDiff + 's（CSV 导出含 playMode 列，可直接用于统计检验）。';
+      }
+      const abHtml =
+        '<div class="ab-compare-card">' +
+          '<div class="diag-card-head"><h3>认知负荷 A/B 对照（剑意肉鸽 vs 清心试炼）</h3><span class="muted-note">Extraneous Cognitive Load 实验面板</span></div>' +
+          '<div class="ab-cohort-grid">' +
+            renderCohortCard(ab.roguelike, 'mode-rogue', '⚔') +
+            renderCohortCard(ab.focus, 'mode-focus', '🪷') +
+          '</div>' +
+          '<div class="ab-delta-note">' + Engine.escapeHtml(abDeltaNote) + '</div>' +
+        '</div>';
+
+      // Metacognitive Error-Attribution & Personal Weakness Report Card
+      const er = s.errorReport || { milestoneTarget: 30, totalAttempts: 0, progressPct: 0, taggedCount: 0, unlocked: false, ranking: [], summaryText: '' };
+      const erBarsHtml = er.ranking.length
+        ? '<div class="error-rank-list">' + er.ranking.slice(0, 6).map(function (rk) {
+            return '<div class="error-rank-item">' +
+              '<div class="error-rank-top"><strong>' + Engine.escapeHtml(rk.label) + '</strong><span>' + rk.count + ' 次（' + rk.sharePct + '%）</span></div>' +
+              '<div class="error-rank-track"><div class="error-rank-fill" style="width:' + Math.max(8, rk.sharePct) + '%"></div></div>' +
+              '<div class="error-rank-advice">' + Engine.escapeHtml(rk.advice) + '</div>' +
+            '</div>';
+          }).join('') + '</div>'
+        : '<p class="muted-note" style="margin:8px 0 0;">尚无已标注错因：答错任意一题后点击反馈卡里的 1 秒「错因标签」即可实时归因积累。</p>';
+
+      const reportHtml =
+        '<div class="weakness-report-card">' +
+          '<div class="diag-card-head">' +
+            '<h3>个人雅思听读弱点诊断报告（元认知错因归因）</h3>' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<span class="report-status-pill ' + (er.unlocked ? 'unlocked' : '') + '">' + (er.unlocked ? '✓ 完整诊断已解锁' : ('积累进度 ' + er.totalAttempts + '/' + er.milestoneTarget + ' 题 · 实时初诊')) + '</span>' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="copyWeaknessReportBtn">复制诊断报告 MD</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="error-milestone-bar"><div class="error-milestone-fill" style="width:' + er.progressPct + '%"></div></div>' +
+          '<div class="diag-rx-box" style="margin-top:10px;"><strong>错因诊断结论（已标注 ' + er.taggedCount + ' / ' + er.totalWrong + ' 错题）：</strong>' + Engine.escapeHtml(er.summaryText) + '</div>' +
+          erBarsHtml +
+        '</div>';
+
+      const tableHtml = s.recentLogs.length
+        ? '<table class="codex-table" style="margin-top:14px;"><thead><tr><th>模式</th><th>题型</th><th>题目出处</th><th>结果</th><th>耗时</th><th>技能/子 Elo</th><th>错因自检</th></tr></thead><tbody>' +
+          s.recentLogs.map(function (r) {
+            const ml = (Engine.ROOM_META[r.mode] && Engine.ROOM_META[r.mode].short) || r.mode;
+            const pmShort = r.playMode === 'focus' ? '🪷清心' : '⚔肉鸽';
+            const delta = r.playerEloAfter - r.playerEloBefore;
+            const sign = delta >= 0 ? '+' : '';
+            const subAfter = typeof r.subEloAfter === 'number' ? r.subEloAfter : '-';
+            const tagObj = r.errorTag ? Engine.getErrorTagById(r.errorTag) : null;
+            const tagCell = tagObj ? ('<span class="log-err-tag">' + Engine.escapeHtml(tagObj.label) + '</span>') : (r.correct ? '-' : '<span class="muted-note">未标注</span>');
+            return '<tr><td>' + pmShort + '</td><td>' + Engine.escapeHtml(ml) + '</td><td>' + Engine.escapeHtml(r.sourceTag || r.itemId) + '</td><td>' + (r.correct ? '<strong style="color:var(--jade-bright);">✓ 对</strong>' : '<strong style="color:var(--cinnabar);">✕ 错</strong>') + '</td><td>' + (r.timeMs / 1000).toFixed(1) + 's' + (r.overtime ? ' (超时)' : '') + '</td><td>' + r.playerEloAfter + ' (' + sign + delta + ') / ' + subAfter + '</td><td>' + tagCell + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="muted-note" style="margin-top:10px;">完成任意一道听力或阅读题目后，系统将记录精确耗时（毫秒）、正误、模式（肉鸽/清心）、错因自检及玩家↔题目双向 Elo。</p>';
+      // Cloud Telemetry / Participant Experiment Identity Card
+      let telemetryHtml = '';
+      if (global.SpireTelemetry) {
+        const ts = global.SpireTelemetry.getStatus();
+        const badgeText = ts.enabled
+          ? ('☁ 云端已连接（' + (ts.provider === 'supabase' ? 'Supabase' : 'Cloudflare D1') + ' · 已同步 ' + ts.syncedCount + ' · 待传 ' + ts.pendingCount + '）')
+          : '💾 本地存储模式（部署时在 web-config.js 填入云端参数即可自动汇总全班日志）';
+        const adminExportBtn = (ts.enabled && ts.provider === 'worker')
+          ? '<button type="button" class="ghost-btn vocab-mini-btn" id="cloudAdminExportBtn">导师导出全班 CSV</button>'
+          : '';
+        telemetryHtml =
+          '<div class="telemetry-strip-card">' +
+            '<div class="telemetry-strip-top">' +
+              '<div><strong>🔬 课题实验编号：<code>' + Engine.escapeHtml(ts.participant.id) + '</code></strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(badgeText) + '</span></div>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                (ts.enabled ? '<button type="button" class="ghost-btn vocab-mini-btn" id="cloudSyncNowBtn">立即同步</button>' : '') +
+                adminExportBtn +
+              '</div>' +
+            '</div>' +
+            '<div class="telemetry-alias-row">' +
+              '<input type="text" id="participantAliasInput" class="text-input telemetry-alias-input" maxlength="32" value="' + Engine.escapeHtml(ts.participant.alias || '') + '" placeholder="可选：填写班级/匿名代号（如 23英语1班-08，方便课题分组统计）">' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="saveParticipantAliasBtn">保存代号</button>' +
+            '</div>' +
+          '</div>';
+      }
+
+      box.innerHTML = kpiHtml + chartsHtml + abHtml + reportHtml + telemetryHtml + tableHtml;
+      if ($('saveParticipantAliasBtn') && global.SpireTelemetry) {
+        $('saveParticipantAliasBtn').addEventListener('click', function () {
+          const val = $('participantAliasInput') ? $('participantAliasInput').value : '';
+          global.SpireTelemetry.setParticipantAlias(val);
+          UI.showToast(val.trim() ? ('已保存实验代号：' + val.trim()) : '已清空实验代号（仅保留匿名随机编号）');
+        });
+      }
+      if ($('cloudSyncNowBtn') && global.SpireTelemetry) {
+        $('cloudSyncNowBtn').addEventListener('click', async function () {
+          const res = await global.SpireTelemetry.flushQueue();
+          UI.showToast(res.ok ? ('云端同步完成（本次上传 ' + (res.sent || 0) + ' 条）') : ('仍有 ' + res.pending + ' 条待传，请检查网络或云端配置'));
+          renderCodexContent();
+        });
+      }
+      if ($('cloudAdminExportBtn') && global.SpireTelemetry) {
+        $('cloudAdminExportBtn').addEventListener('click', function () {
+          const key = window.prompt('请输入你在 Cloudflare Worker 中设置的 ADMIN_EXPORT_KEY：');
+          if (!key) return;
+          const st = global.SpireTelemetry.getStatus();
+          const url = String(st.workerEndpoint || '').replace(/\/+$/, '') + '/export?key=' + encodeURIComponent(key.trim());
+          window.open(url, '_blank', 'noopener');
+        });
+      }
+      if ($('copyWeaknessReportBtn')) {
+        $('copyWeaknessReportBtn').addEventListener('click', function () {
+          const md = Engine.exportWeaknessReportMarkdown();
+          if (navigator.clipboard) {
+            navigator.clipboard.writeText(md).then(function () { UI.showToast('已复制个人雅思听读弱点诊断报告（Markdown）！'); });
+          } else {
+            downloadTextFile('词境飞升-弱点诊断报告-' + new Date().toISOString().slice(0, 10) + '.md', md, 'text/markdown;charset=utf-8');
+            UI.showToast('已下载个人弱点诊断报告 Markdown！');
+          }
+        });
+      }
+      if (global.SpireCharts) {
+        requestAnimationFrame(function () { global.SpireCharts.renderDiagnosticSection(box, s); });
+      }
+    } else {
+      if (!meta.paraphraseArchive.length) {
+        box.innerHTML = '<p class="muted-note">尚未收录同义真经，完成任意听读试炼即可自动积攒。</p>';
+        return;
+      }
+      box.innerHTML = '<table class="codex-table"><thead><tr><th>题干关键词</th><th>原文 / 音频同义替换</th><th>话题</th></tr></thead><tbody>' +
+        meta.paraphraseArchive.map(function (p) {
+          return '<tr><td><strong>' + Engine.escapeHtml(p.stem) + '</strong></td><td>' + Engine.escapeHtml(p.match) + '</td><td>' + Engine.escapeHtml(p.topic) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+  }
+
+  function downloadTextFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 100);
+  }
+
+  function bindCodexEvents() {
+    document.querySelectorAll('[data-codex-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        state.codexTab = btn.getAttribute('data-codex-tab');
+        document.querySelectorAll('[data-codex-tab]').forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-selected', String(b === btn));
+        });
+        renderCodexContent();
+      });
+    });
+    if ($('exportLogCsvBtn')) {
+      $('exportLogCsvBtn').addEventListener('click', function () {
+        const stamp = new Date().toISOString().slice(0, 10);
+        downloadTextFile('词境飞升-作答日志-' + stamp + '.csv', Engine.exportAttemptLogCsv(), 'text/csv;charset=utf-8');
+        UI.showToast('已导出逐题作答日志 CSV');
+      });
+    }
+    if ($('exportLogJsonBtn')) {
+      $('exportLogJsonBtn').addEventListener('click', function () {
+        const stamp = new Date().toISOString().slice(0, 10);
+        downloadTextFile('词境飞升-Elo数据-' + stamp + '.json', Engine.exportAttemptLogJson(), 'application/json;charset=utf-8');
+        UI.showToast('已导出 Elo 与逐题日志 JSON');
+      });
+    }
+    if ($('copyCodexMdBtn')) {
+      $('copyCodexMdBtn').addEventListener('click', function () {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(Engine.exportNotebookMarkdown()).then(function () {
+            UI.showToast('已复制 Markdown');
+          });
+        }
+      });
+    }
+    if ($('syncNotebookBtn')) {
+      $('syncNotebookBtn').addEventListener('click', async function () {
+        try {
+          await API.syncMistakesToNotebook(Engine.exportNotebookMarkdown());
+          UI.showToast('已写入 02_错题与同义替换本.md！');
+        } catch (err) {
+          UI.showToast(err.message);
+        }
+      });
+    }
+  }
+
+  UI.openCodexDialog = openCodexDialog;
+  UI.renderCodexContent = renderCodexContent;
+  UI.downloadTextFile = downloadTextFile;
+  UI.bindCodexEvents = bindCodexEvents;
+})(window);
