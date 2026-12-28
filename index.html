@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta name="theme-color" content="#0f6c5d">
+  <meta name="description" content="词境飞升：中国式修仙风雅思听读训练平台，含剑雅高频精讲、1616词语音听写筑基、七维Elo诊断与剑意肉鸽/清心试炼A/B模式。">
+  <meta property="og:title" content="词境飞升 · 雅思听读修仙与七维 Elo 诊断平台">
+  <meta property="og:description" content="覆盖听力拼写/干扰/地图与阅读判真/同义/主旨/摘要七大题型，支持 1616 核心词听写与个人弱点诊断报告。">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/xianxia-cover.jpg">
+  <title>词境飞升 · 雅思听读修仙肉鸽</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="topbar-left">
+      <button type="button" class="brand" id="brandHomeBtn" title="返回仙山问道首页">
+        <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+          <circle cx="14" cy="14" r="11.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M14 5C17 9 19 12 19 15.5C19 18.8 16.8 21 14 21C11.2 21 9 18.8 9 15.5C9 12 11 9 14 5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="14" cy="15" r="2.2" fill="currentColor"/>
+        </svg>
+        <span class="brand-title">词境飞升</span>
+      </button>
+
+      <!-- Always-visible Cultivation Realm Progress Pill -->
+      <div class="realm-hud" id="realmHud" title="答对听读试炼可增长修为，破境永久提升气血与神识攻击">
+        <span class="realm-seal" id="hudRealmName">炼气初期</span>
+        <div class="realm-bar-wrap">
+          <div class="realm-bar-track"><div class="realm-bar-fill" id="hudRealmBar" style="width:0%"></div></div>
+          <span class="realm-xp-text" id="hudRealmXp">0 / 80 修为</span>
+        </div>
+      </div>
+
+      <div class="run-hud" id="runHud" hidden>
+        <div class="hud-stat" title="当前秘境重数">
+          <span class="hud-label">境</span>
+          <strong class="hud-val" id="hudFloor">0/10</strong>
+        </div>
+        <div class="hud-stat hud-hp" title="当前气血">
+          <span class="hud-label">气血</span>
+          <strong class="hud-val" id="hudHp">68/68</strong>
+        </div>
+        <div class="hud-stat hud-gold" title="灵石">
+          <span class="hud-label">灵石</span>
+          <strong class="hud-val" id="hudGold">105</strong>
+        </div>
+        <div class="hud-stat hud-band" title="基于累计作答与双向 Elo 的听读估分（各满 5 题生效）">
+          <strong class="hud-val" id="hudBand">L 5.5 · R 5.5</strong>
+        </div>
+      </div>
+    </div>
+
+    <nav class="topbar-nav" aria-label="游戏导航">
+      <button type="button" class="nav-btn mode-toggle-btn" id="navPlayModeBtn" title="一键切换「剑意肉鸽模式」与「清心试炼模式」（记录至作答日志，支持 A/B 对照）">⚔ 剑意肉鸽</button>
+      <button type="button" class="nav-btn" id="navDeckBtn" hidden>仙法 (<span id="hudDeckCount">9</span>)</button>
+      <button type="button" class="nav-btn" id="navMapBtn" hidden>仙途</button>
+      <button type="button" class="nav-btn" id="navVocabBtn" title="1616 高频核心词语音听写筑基">听词筑基</button>
+      <button type="button" class="nav-btn" id="navCodexBtn">心魔录</button>
+      <button type="button" class="nav-btn" id="navAudioBtn">剑雅藏经阁</button>
+      <button type="button" class="nav-btn nav-api" id="navApiBtn">
+        <span class="api-dot" id="apiStatusDot" aria-hidden="true"></span>
+        <span>灵枢 API</span>
+      </button>
+      <button type="button" class="nav-btn icon-only" id="navMuteBtn" title="开关古琴音效" aria-label="开关古琴音效">🔊</button>
+    </nav>
+  </header>
+
+  <main id="stage" class="stage" aria-live="polite"></main>
+
+  <div class="toast-host" id="toastHost" aria-live="assertive"></div>
+
+  <!-- Deck Inspector Dialog -->
+  <dialog class="spire-dialog dialog-wide" id="deckDialog" aria-labelledby="deckDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="deckDialogTitle">本命仙法牌库总览</h2>
+        <button type="button" class="close-btn" data-close-dialog="deckDialog" aria-label="关闭">✕</button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-intro" id="deckDialogMeta"></p>
+        <div class="deck-grid" id="deckGrid"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- API Settings Dialog -->
+  <dialog class="spire-dialog" id="apiDialog" aria-labelledby="apiDialogTitle">
+    <form method="dialog" class="dialog-shell" id="apiForm">
+      <div class="dialog-head">
+        <h2 id="apiDialogTitle">灵枢 AI 出题与心魔剖析配置</h2>
+        <button type="button" class="close-btn" data-close-dialog="apiDialog" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="dialog-body">
+        <p class="dialog-intro">
+          接入后可在斗法中一键推演全新雅思真题级听读秘境、开启自动无限试炼，并在答错时拆解陷阱心魔。未配置也可流畅游玩内置精编题库。
+        </p>
+
+        <div class="field-group">
+          <label class="field-label">接入协议</label>
+          <div class="segmented" role="radiogroup" aria-label="API 协议选择">
+            <label class="seg-opt">
+              <input type="radio" name="protocol" value="gemini">
+              <span>Gemini API</span>
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="protocol" value="openai">
+              <span>OpenAI 兼容</span>
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="protocol" value="antigravity">
+              <span>Antigravity 桥接</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="apiKeyFields">
+          <div class="field-group">
+            <label class="field-label" for="apiKeyInput">API Key</label>
+            <div class="input-row">
+              <input type="password" id="apiKeyInput" class="text-input" placeholder="粘贴你的 API Key（仅保存在本地浏览器）" autocomplete="off">
+              <button type="button" class="ghost-btn" id="toggleKeyVisBtn">显示</button>
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-group">
+              <label class="field-label" for="apiBaseUrlInput">接口地址 (Base URL)</label>
+              <input type="url" id="apiBaseUrlInput" class="text-input" placeholder="https://generativelanguage.googleapis.com">
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="apiModelInput">模型名称</label>
+              <input type="text" id="apiModelInput" class="text-input" list="geminiModelPresets" placeholder="gemini-helium">
+              <datalist id="geminiModelPresets"></datalist>
+            </div>
+          </div>
+        </div>
+
+        <div id="agyBridgeFields" hidden>
+          <div class="bridge-status-box" id="agyBridgeStatus">正在检测本地桥接服务...</div>
+          <div class="field-group">
+            <label class="field-label" for="agyModelSelect">本地 agy 模型选择</label>
+            <select id="agyModelSelect" class="text-input"></select>
+          </div>
+        </div>
+
+        <div class="divider-line"></div>
+
+        <div class="field-grid-2">
+          <div class="field-group">
+            <label class="field-label" for="targetBandSelect">AI 出题目标分数段</label>
+            <select id="targetBandSelect" class="text-input">
+              <option value="5.5">Band 5.5 · 炼气筑基夯实拼写</option>
+              <option value="6.0">Band 6.0 · 金丹初成稳过小分线</option>
+              <option value="6.5">Band 6.5 · 元婴冲刺主力难度（推荐）</option>
+              <option value="7.0">Band 7.0 · 化神高阶学术同义与深层干扰</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="customTopicInput">偏好学术主题</label>
+            <input type="text" id="customTopicInput" class="text-input" placeholder="如：海洋生态、校园生活、城市规划、随机">
+          </div>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="autoAiRoomsCheck">
+          <span>步入秘境斗法时自动由灵枢 AI 推演新题（异常自动回退内置精编题库）</span>
+        </label>
+
+        <div class="api-test-msg" id="apiTestMsg" hidden></div>
+      </div>
+
+      <div class="dialog-foot">
+        <button type="button" class="ghost-btn" id="testApiBtn">测试灵枢连通</button>
+        <div class="foot-right">
+          <button type="button" class="ghost-btn" data-close-dialog="apiDialog">取消</button>
+          <button type="submit" class="primary-btn" id="saveApiBtn">保存配置</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Codex & Nemesis Grimoire Dialog -->
+  <dialog class="spire-dialog dialog-wide" id="codexDialog" aria-labelledby="codexDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="codexDialogTitle">心魔录与同义真经</h2>
+        <button type="button" class="close-btn" data-close-dialog="codexDialog" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="codex-toolbar">
+          <div class="segmented" role="tablist" aria-label="典籍分类">
+            <button type="button" class="seg-tab active" data-codex-tab="nemesis" role="tab" aria-selected="true">心魔录（间隔复习）</button>
+            <button type="button" class="seg-tab" data-codex-tab="paraphrases" role="tab" aria-selected="false">同义真经</button>
+            <button type="button" class="seg-tab" data-codex-tab="analytics" role="tab" aria-selected="false">修行数据 · Elo</button>
+          </div>
+          <div class="codex-actions">
+            <button type="button" class="ghost-btn" id="exportLogCsvBtn">导出作答 CSV</button>
+            <button type="button" class="ghost-btn" id="exportLogJsonBtn">导出 JSON</button>
+            <button type="button" class="ghost-btn" id="copyCodexMdBtn">复制 Markdown</button>
+            <button type="button" class="primary-btn" id="syncNotebookBtn">写入 02_错题与同义替换本.md</button>
+          </div>
+        </div>
+
+        <div id="codexContent" class="codex-content"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Cambridge 4-21 Full Library Dialog (Audio + Original PDFs + Watermark-Free Analyses) -->
+  <dialog class="spire-dialog dialog-xl" id="audioDialog" aria-labelledby="audioDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="audioDialogTitle">剑雅藏经阁（剑4–21 真题原书 · 原声音轨 · 无水印精讲）</h2>
+        <button type="button" class="close-btn" data-close-dialog="audioDialog" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="library-top-bar">
+          <select id="libraryBookSelect" class="text-input library-book-select" aria-label="选择剑桥雅思书册"></select>
+          <div class="segmented" role="tablist" aria-label="藏经阁栏目">
+            <button type="button" class="seg-tab active" data-lib-tab="audio" role="tab" aria-selected="true">听力原声</button>
+            <button type="button" class="seg-tab" data-lib-tab="test" role="tab" aria-selected="false">真题原书 PDF</button>
+            <button type="button" class="seg-tab" data-lib-tab="analysis" role="tab" aria-selected="false">无水印精讲解析</button>
+          </div>
+          <a id="openPdfExternalBtn" class="ghost-btn" href="#" target="_blank" rel="noopener" hidden>新窗口全屏阅读 ↗</a>
+        </div>
+
+        <!-- Tab 1: Audio Lab -->
+        <div id="libTabAudio">
+          <div class="audio-lab-controls">
+            <select id="cambridgeTrackSelect" class="text-input"></select>
+            <div class="speed-group" role="group" aria-label="播放倍速">
+              <button type="button" class="ghost-btn rate-btn" data-rate="0.8">0.8×</button>
+              <button type="button" class="ghost-btn rate-btn active" data-rate="1">1.0×</button>
+              <button type="button" class="ghost-btn rate-btn" data-rate="1.15">1.15×</button>
+              <button type="button" class="ghost-btn" id="audioBack5Btn">-5s</button>
+              <button type="button" class="ghost-btn" id="audioFwd5Btn">+5s</button>
+            </div>
+          </div>
+
+          <audio id="cambridgePlayer" controls class="native-audio"></audio>
+
+          <div class="field-group" style="margin-top: 14px;">
+            <label class="field-label" for="audioNotesArea">听音速记与关键词听写（记录听到的数字、易错拼写与同义转述）</label>
+            <textarea id="audioNotesArea" class="text-input notes-area" rows="3" placeholder="例如：10, weather, dictionary, certificate, videos, lockers..."></textarea>
+          </div>
+
+          <div class="audio-lab-foot">
+            <button type="button" class="primary-btn" id="aiCheckNotesBtn">AI 体检拼写与单复数陷阱</button>
+            <span class="muted-note" id="audioTrackStatus"></span>
+          </div>
+          <div id="audioAiResult" class="ai-box" hidden></div>
+        </div>
+
+        <!-- Tab 2 & 3: Embedded PDF Viewer (Original Test / Watermark-Free Analysis) -->
+        <div id="libTabPdf" hidden>
+          <div class="pdf-sub-bar" id="pdfSubBar"></div>
+          <div class="pdf-frame-wrap" id="pdfFrameWrap">
+            <iframe id="libraryPdfFrame" class="pdf-frame" title="剑雅真题与无水印精讲 PDF 阅读器"></iframe>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="js/web-config.js"></script>
+  <script src="js/cloud-telemetry.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/cambridge-latest.js"></script>
+  <script src="js/bank-expansion.js"></script>
+  <script src="js/vocab-bank.js"></script>
+  <script src="js/vocab-trainer.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/sound.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/arena.js"></script>
+  <script src="js/analytics-charts.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/view-codex.js"></script>
+  <script src="js/view-library.js"></script>
+  <script src="js/view-map.js"></script>
+  <script src="js/view-combat.js"></script>
+</body>
+</html>
