@@ -16,28 +16,28 @@
   };
 
   const SUBSKILL_META = [
-    { mode: 'listening_dictation',  short: '拼写', label: '闻道听写', skill: 'listening' },
-    { mode: 'listening_distractor', short: '干扰', label: '破妄辩音', skill: 'listening' },
-    { mode: 'listening_map',        short: '地图', label: '八卦寻踪', skill: 'listening' },
-    { mode: 'reading_tfng',         short: '判真', label: '明镜判真', skill: 'reading' },
-    { mode: 'reading_synonym',      short: '同义', label: '万象同义', skill: 'reading' },
-    { mode: 'reading_heading',      short: '主旨', label: '提纲主旨', skill: 'reading' },
-    { mode: 'reading_summary',      short: '摘要', label: '摘要段配', skill: 'reading' }
+    { mode: 'listening_dictation',  short: '听力填空', label: '听力填空', skill: 'listening' },
+    { mode: 'listening_distractor', short: '听力干扰', label: '听力干扰', skill: 'listening' },
+    { mode: 'listening_map',        short: '听力地图', label: '听力地图', skill: 'listening' },
+    { mode: 'reading_tfng',         short: '判真',     label: '阅读 T/F/NG', skill: 'reading' },
+    { mode: 'reading_synonym',      short: '同义',     label: '同义替换', skill: 'reading' },
+    { mode: 'reading_heading',      short: '主旨',     label: '段落主旨', skill: 'reading' },
+    { mode: 'reading_summary',      short: '摘要',     label: '摘要填空', skill: 'reading' }
   ];
 
-  /* Cognitive Load Control: A/B Experimental Modes */
+  /* Practice Mode Taxonomy (preserves DB enum 'roguelike' | 'focus' for natural A/B analysis) */
   const PLAY_MODES = {
     roguelike: {
       id: 'roguelike',
-      label: '剑意肉鸽模式',
-      short: '⚔ 剑意肉鸽',
-      desc: '完整卡牌构筑 + 护盾连击 + 灵宝仙丹策略玩法'
+      label: '5 关闯关模式',
+      short: '5 关闯关',
+      desc: '5 关快节奏斩妖闯关，答对退敌、答错扣血，约 5 分钟一局'
     },
     focus: {
       id: 'focus',
-      label: '清心试炼模式',
-      short: '🪷 清心试炼',
-      desc: '零卡牌干扰：极简专注刷题 + 修为成长 + 考场计时（支持与肉鸽模式做 A/B 认知负荷对照）'
+      label: '自由选题直练',
+      short: '自由直练',
+      desc: '自选 7 大雅思题型 1 秒开练，零血量压力，专注刷题涨修为'
     }
   };
 
@@ -160,6 +160,7 @@
 
   function saveRun(run) {
     try {
+      if (run && run.isQuickPractice) return;
       if (!run) localStorage.removeItem(RUN_KEY);
       else localStorage.setItem(RUN_KEY, JSON.stringify(run));
     } catch (e) {}
@@ -740,43 +741,37 @@
   }
 
   const ROOM_META = {
-    listening_dictation: { label: '闻道听音', short: '听写', skill: 'listening', desc: '听力 Part 1/4 拼写、复数与数字陷阱试炼，胜后增进修为', color: '#2589bd' },
-    listening_distractor: { label: '破妄辩音', short: '干扰', skill: 'listening', desc: '听力 Part 2/3 转折反水盲听拦截试炼', color: '#2589bd' },
-    listening_map: { label: '八卦寻踪', short: '地图', skill: 'listening', desc: '听力 Part 2 二维空间方位布阵试炼', color: '#2589bd' },
-    reading_tfng: { label: '明镜判真', short: 'T/F/NG', skill: 'reading', desc: '阅读学术原文举证天雷与 T/F/NG 判真', color: '#148f77' },
-    reading_synonym: { label: '万象同义', short: '同义', skill: 'reading', desc: '疾速配对剑雅同义替换，逐层击破阵眼', color: '#148f77' },
-    reading_heading: { label: '提纲挈领', short: '主旨', skill: 'reading', desc: '阅读段落大意速配（List of Headings）', color: '#148f77' },
-    reading_summary: { label: '摘要精填', short: '摘要', skill: 'reading', desc: '雅思阅读摘要填空（词库/原文原词）与段落信息匹配双修试炼', color: '#148f77' },
-    elite: { label: '心魔劫', short: '心魔', skill: 'mixed', desc: '高阶间隔复仇试炼：按到期节奏唤出旧错题，斩灭必得灵宝与大量修为！', color: '#d64933' },
-    event: { label: '仙缘奇遇', short: '仙缘', skill: 'neutral', desc: '秘境奇遇抉择，机缘与考验并存', color: '#7c52c9' },
-    shop: { label: '灵宝坊市', short: '坊市', skill: 'neutral', desc: '消耗灵石购置仙法、法宝、仙丹或化去冗牌', color: '#c9851e' },
-    rest: { label: '灵泉洞府', short: '洞府', skill: 'neutral', desc: '打坐调息回血增修为，或以丹火淬炼仙法升级（+）', color: '#148f77' },
-    boss: { label: '渡劫天台', short: '天劫', skill: 'mixed', desc: '三重听读混合飞升雷劫首领战', color: '#d64933' }
+    listening_dictation: { label: '听力填空', short: '听力填空', skill: 'listening', desc: '听力 Part 1/4 拼写、单复数与数字陷阱训练', color: '#2589bd' },
+    listening_distractor: { label: '听力干扰', short: '听力干扰', skill: 'listening', desc: '听力 Part 2/3 转折改口与干扰项辨析', color: '#2589bd' },
+    listening_map: { label: '听力地图', short: '听力地图', skill: 'listening', desc: '听力 Part 2 空间方位与路线定位', color: '#2589bd' },
+    reading_tfng: { label: '阅读 T/F/NG', short: 'T/F/NG', skill: 'reading', desc: '阅读判断真假与原文定位举证', color: '#148f77' },
+    reading_synonym: { label: '同义替换', short: '同义替换', skill: 'reading', desc: '快速配对剑雅高频同义改写表达', color: '#148f77' },
+    reading_heading: { label: '段落主旨', short: '段落主旨', skill: 'reading', desc: '阅读段落大意速配（List of Headings）', color: '#148f77' },
+    reading_summary: { label: '摘要填空', short: '摘要填空', skill: 'reading', desc: '阅读摘要填空与段落信息匹配', color: '#148f77' },
+    elite: { label: '错题复仇战', short: '错题复仇', skill: 'mixed', desc: '优先重练已到期的旧错题，连续间隔答对 3 次彻底斩除', color: '#d64933' },
+    rest: { label: '灵泉休整', short: '灵泉休整', skill: 'neutral', desc: '打坐恢复气血并获得额外修为，备战终极关', color: '#148f77' },
+    boss: { label: '渡劫首领战', short: '终极关', skill: 'mixed', desc: '听力 + 阅读双阶段终极挑战，通关即飞升', color: '#d64933' }
   };
 
+  /* Crisp 5-Stage Fast Climb (~5 minutes per run, zero shop/card/event filler) */
   function generateSpireMap() {
     const rows = [];
     const templates = [
       ['listening_dictation', 'reading_tfng', 'reading_summary'],
-      ['listening_distractor', 'reading_heading', 'listening_map'],
-      ['reading_synonym', 'event', 'listening_dictation'],
-      ['elite', 'reading_summary', 'reading_heading'],
-      ['shop', 'event', 'listening_map'],
-      ['reading_synonym', 'listening_distractor', 'reading_tfng'],
-      ['elite', 'reading_summary', 'elite'],
-      ['reading_heading', 'listening_map', 'shop'],
-      ['rest', 'shop']
+      ['listening_distractor', 'reading_synonym', 'listening_map'],
+      ['reading_heading', 'elite'],
+      ['rest']
     ];
 
     for (let r = 0; r < templates.length; r++) {
       const floor = r + 1;
-      const types = (r === 0 || r === 8) ? templates[r].slice() : shuffle(templates[r]);
+      const types = r === 1 ? shuffle(templates[r]) : templates[r].slice();
       rows.push(types.map(function (type, col) {
         return { id: 'f' + floor + '_c' + col, floor: floor, col: col, colCount: types.length, type: type, nextIds: [] };
       }));
     }
 
-    rows.push([{ id: 'f10_boss', floor: 10, col: 0, colCount: 1, type: 'boss', bossId: pickRandom(global.SpireData.BOSSES).id, nextIds: [] }]);
+    rows.push([{ id: 'f5_boss', floor: 5, col: 0, colCount: 1, type: 'boss', bossId: pickRandom(global.SpireData.BOSSES).id, nextIds: [] }]);
 
     for (let r = 0; r < rows.length - 1; r++) {
       const cur = rows[r];
@@ -789,8 +784,8 @@
         const ratio = cur.length === 1 ? 0.5 : i / (cur.length - 1);
         const targetIdx = Math.round(ratio * (nxt.length - 1));
         const candidates = [targetIdx];
-        if (targetIdx - 1 >= 0 && Math.random() < 0.55) candidates.push(targetIdx - 1);
-        if (targetIdx + 1 < nxt.length && Math.random() < 0.55) candidates.push(targetIdx + 1);
+        if (targetIdx - 1 >= 0) candidates.push(targetIdx - 1);
+        if (targetIdx + 1 < nxt.length) candidates.push(targetIdx + 1);
         Array.from(new Set(candidates)).sort(function (a, b) { return a - b; }).forEach(function (ci) {
           node.nextIds.push(nxt[ci].id); incomingCount[nxt[ci].id]++;
         });
@@ -806,9 +801,46 @@
     return rows;
   }
 
+  function createQuickPracticeRun(mode) {
+    const meta = loadMeta();
+    const realm = getRealmInfo(meta.cultivationXp).realm;
+    const atkHalf = Math.floor(realm.atkBonus / 2);
+    return {
+      id: 'practice_' + Date.now(),
+      isQuickPractice: true,
+      playMode: 'focus',
+      practiceMode: mode || 'listening_dictation',
+      archetypeId: 'practice',
+      archetypeName: '词境学子',
+      hp: 999,
+      maxHp: 999,
+      shield: 0,
+      gold: 0,
+      floor: 0,
+      totalFloors: 0,
+      combo: 0,
+      maxCombo: 0,
+      listeningBonus: 4 + (realm.atkBonus - atkHalf),
+      readingBonus: 4 + atkHalf,
+      relics: [],
+      potions: [],
+      deck: [],
+      map: [],
+      currentNodeId: null,
+      visitedIds: [],
+      usedIds: [],
+      preferLatest: true,
+      runStats: {
+        listeningCorrect: 0, listeningTotal: 0,
+        readingCorrect: 0, readingTotal: 0,
+        damageDealt: 0, crits: 0, cardsPlayed: 0,
+        roomsCleared: 0, nemesisDefeated: 0, xpGained: 0
+      },
+      status: 'practice'
+    };
+  }
+
   function createNewRun(archetypeId) {
-    const data = global.SpireData;
-    const arch = data.ARCHETYPES.find(function (a) { return a.id === archetypeId; }) || data.ARCHETYPES[2];
     const meta = loadMeta();
     meta.totalRuns++;
     // New run advances reviewSeq so previously missed items become due for true cross-session spaced review
@@ -816,26 +848,28 @@
     saveMeta(meta);
 
     const realm = getRealmInfo(meta.cultivationXp).realm;
-    const startHp = arch.hp + realm.hpBonus;
+    const startHp = 68 + realm.hpBonus;
     const atkHalf = Math.floor(realm.atkBonus / 2);
 
     const run = {
       id: 'run_' + Date.now(),
-      playMode: meta.playMode || 'roguelike',
-      archetypeId: arch.id,
-      archetypeName: arch.name,
+      isQuickPractice: false,
+      playMode: 'roguelike',
+      archetypeId: archetypeId || 'balanced',
+      archetypeName: '词境修行者',
       hp: startHp,
       maxHp: startHp,
       shield: 0,
-      gold: arch.gold,
+      gold: 0,
       floor: 0,
+      totalFloors: 5,
       combo: 0,
       maxCombo: 0,
-      listeningBonus: arch.listeningBonus + (realm.atkBonus - atkHalf),
-      readingBonus: arch.readingBonus + atkHalf,
-      relics: [arch.startRelic],
-      potions: arch.startPotions.slice(),
-      deck: arch.starterDeck.map(function (cid) { return makeCardInstance(cid, false); }),
+      listeningBonus: 4 + (realm.atkBonus - atkHalf),
+      readingBonus: 4 + atkHalf,
+      relics: [],
+      potions: [],
+      deck: [],
       map: generateSpireMap(),
       currentNodeId: null,
       visitedIds: [],
@@ -1119,20 +1153,21 @@
   function buildEnemyForNode(run, node) {
     const data = global.SpireData;
     const meta = loadMeta();
-    const floorScale = 1 + (node.floor - 1) * 0.09;
+    const floorScale = 1 + (node.floor - 1) * 0.08;
     const tribScale = getTribulationScale(meta);
 
     if (node.type === 'boss') {
       const boss = data.BOSSES.find(function (b) { return b.id === node.bossId; }) || data.BOSSES[0];
-      const maxHp = Math.round(boss.hp * tribScale);
-      const atk = Math.round(boss.atk * Math.sqrt(tribScale));
+      const maxHp = Math.round(86 * tribScale);
+      const atk = Math.round(13 * Math.sqrt(tribScale));
+      const twoPhases = (boss.phases || ['listening_distractor', 'reading_tfng']).slice(0, 2);
       return {
         id: boss.id, name: boss.name, subtitle: boss.subtitle,
         portrait: boss.portrait || '', icon: boss.icon || 'sphinx', isBoss: true, isElite: false,
         maxHp: maxHp, hp: maxHp, shield: 0, atk: atk, tribulationScale: tribScale,
-        vulnerable: 0, pattern: boss.pattern,
-        phases: boss.phases.slice(), phaseIndex: 0,
-        badge: '渡劫天台首领 · 劫强 ×' + tribScale.toFixed(2), desc: boss.desc
+        vulnerable: 0, pattern: ['attack', 'heavy'],
+        phases: twoPhases, phaseIndex: 0,
+        badge: '终极关 · 听读双试炼', desc: boss.desc
       };
     }
 
@@ -1152,18 +1187,19 @@
 
     const roster = data.ENEMIES[combatMode] || data.ENEMIES.listening_dictation;
     const tpl = pickRandom(roster);
-    const maxHp = Math.round(tpl.hp * floorScale * tribScale * (isElite ? 1.38 : 1));
-    const atk = Math.round(tpl.atk * (1 + (node.floor - 1) * 0.05) * Math.sqrt(tribScale) * (isElite ? 1.24 : 1));
+    const baseHp = isElite ? 64 : 46;
+    const maxHp = Math.round(baseHp * floorScale * tribScale);
+    const atk = Math.round((isElite ? 11 : 9) * (1 + (node.floor - 1) * 0.05) * Math.sqrt(tribScale));
 
     return {
       id: tpl.id,
-      name: isElite ? ('心魔大妖 · ' + tpl.name) : tpl.name,
+      name: isElite ? ('错题心魔 · ' + tpl.name) : tpl.name,
       subtitle: tpl.subtitle, portrait: '', icon: tpl.icon,
       isBoss: false, isElite: isElite, combatMode: combatMode,
-      maxHp: maxHp, hp: maxHp, shield: isElite ? Math.round(12 * tribScale) : 0, atk: atk,
+      maxHp: maxHp, hp: maxHp, shield: 0, atk: atk,
       tribulationScale: tribScale,
-      vulnerable: 0, pattern: tpl.pattern || ['attack', 'shield', 'heavy'],
-      badge: isElite ? ('心魔劫 · ' + ROOM_META[combatMode].short) : tpl.badge
+      vulnerable: 0, pattern: ['attack', 'attack', 'heavy'],
+      badge: isElite ? ('错题复仇 · ' + ROOM_META[combatMode].short) : ROOM_META[combatMode].label
     };
   }
 
@@ -1213,6 +1249,7 @@
     gainCultivation: gainCultivation,
     getTribulationScale: getTribulationScale,
     createNewRun: createNewRun,
+    createQuickPracticeRun: createQuickPracticeRun,
     makeCardInstance: makeCardInstance,
     getCardDef: getCardDef,
     draftRewardCards: draftRewardCards,

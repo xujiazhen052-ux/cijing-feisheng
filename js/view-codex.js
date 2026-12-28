@@ -9,7 +9,10 @@
   const $ = UI.$;
   const state = UI.state;
 
-  function openCodexDialog() {
+  function openCodexDialog(initialTab) {
+    if (initialTab && ['nemesis', 'paraphrases', 'analytics'].includes(initialTab)) {
+      state.codexTab = initialTab;
+    }
     renderCodexContent();
     $('codexDialog').showModal();
   }
@@ -60,18 +63,18 @@
           '</div>' +
         '</div>';
       };
-      let abDeltaNote = '切换顶部「剑意肉鸽 / 清心试炼」收集双模式样本，即可在此直观对比游戏策略对正确率与作答速度的影响。';
+      let abDeltaNote = '分别体验「5 关闯关」与「自由直练」后，可在此对比两种练习方式下的正确率与作答速度。';
       if (ab.roguelike.count > 0 && ab.focus.count > 0) {
         const accDiff = ab.roguelike.accuracy - ab.focus.accuracy;
         const secDiff = Number((ab.roguelike.avgSec - ab.focus.avgSec).toFixed(1));
-        abDeltaNote = '实时对照差值（肉鸽 − 清心）：正确率 ' + (accDiff >= 0 ? '+' : '') + accDiff + '% · 均时 ' + (secDiff >= 0 ? '+' : '') + secDiff + 's（CSV 导出含 playMode 列，可直接用于统计检验）。';
+        abDeltaNote = '模式对比差值（5 关闯关 − 自由直练）：正确率 ' + (accDiff >= 0 ? '+' : '') + accDiff + '% · 均时 ' + (secDiff >= 0 ? '+' : '') + secDiff + 's。';
       }
       const abHtml =
         '<div class="ab-compare-card">' +
-          '<div class="diag-card-head"><h3>认知负荷 A/B 对照（剑意肉鸽 vs 清心试炼）</h3><span class="muted-note">Extraneous Cognitive Load 实验面板</span></div>' +
+          '<div class="diag-card-head"><h3>练习模式对比（5 关闯关 vs 自由直练）</h3><span class="muted-note">自动按模式归档统计</span></div>' +
           '<div class="ab-cohort-grid">' +
-            renderCohortCard(ab.roguelike, 'mode-rogue', '⚔') +
-            renderCohortCard(ab.focus, 'mode-focus', '🪷') +
+            renderCohortCard(ab.roguelike, 'mode-rogue', '🏔') +
+            renderCohortCard(ab.focus, 'mode-focus', '🎯') +
           '</div>' +
           '<div class="ab-delta-note">' + Engine.escapeHtml(abDeltaNote) + '</div>' +
         '</div>';
@@ -106,7 +109,7 @@
         ? '<table class="codex-table" style="margin-top:14px;"><thead><tr><th>模式</th><th>题型</th><th>题目出处</th><th>结果</th><th>耗时</th><th>技能/子 Elo</th><th>错因自检</th></tr></thead><tbody>' +
           s.recentLogs.map(function (r) {
             const ml = (Engine.ROOM_META[r.mode] && Engine.ROOM_META[r.mode].short) || r.mode;
-            const pmShort = r.playMode === 'focus' ? '🪷清心' : '⚔肉鸽';
+            const pmShort = r.playMode === 'focus' ? '自由直练' : '5关闯关';
             const delta = r.playerEloAfter - r.playerEloBefore;
             const sign = delta >= 0 ? '+' : '';
             const subAfter = typeof r.subEloAfter === 'number' ? r.subEloAfter : '-';
