@@ -111,6 +111,7 @@ code {
   color: var(--jade);
   flex-shrink: 0;
 }
+.brand:focus:not(:focus-visible) { outline: none; }
 
 .brand-mark { width: 25px; height: 25px; }
 
@@ -322,15 +323,15 @@ code {
   position: relative;
   min-height: calc(100vh - 58px);
   display: flex;
-  align-items: center;
-  padding: 36px 24px 52px;
+  align-items: flex-start;
+  padding: 28px 24px 48px;
   background-color: var(--bg);
   background-image:
-    linear-gradient(96deg, rgba(241, 247, 245, 0.96) 0%, rgba(241, 247, 245, 0.90) 44%, rgba(241, 247, 245, 0.28) 76%, rgba(241, 247, 245, 0.08) 100%),
-    linear-gradient(180deg, rgba(241, 247, 245, 0.22) 0%, rgba(241, 247, 245, 0) 22%, rgba(241, 247, 245, 0.85) 100%),
+    linear-gradient(108deg, rgba(241, 247, 245, 0.96) 0%, rgba(241, 247, 245, 0.90) 56%, rgba(241, 247, 245, 0.42) 84%, rgba(241, 247, 245, 0.16) 100%),
+    linear-gradient(180deg, rgba(241, 247, 245, 0.24) 0%, rgba(241, 247, 245, 0) 24%, rgba(241, 247, 245, 0.90) 100%),
     url('../assets/xianxia-cover.jpg');
   background-size: cover;
-  background-position: right center;
+  background-position: right top;
 }
 
 .title-inner { width: 100%; max-width: 1200px; margin: 0 auto; }
@@ -2363,31 +2364,280 @@ code {
   font-size: 0.84rem;
 }
 
+/* ==================== Simplified Home, Quick Practice & 5-Stage Map ==================== */
+.home-shell {
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.home-hero {
+  padding: 4px 0 2px;
+}
+
+.home-hero .title-h1 {
+  margin-bottom: 10px;
+  font-size: clamp(2.4rem, 5vw, 3.6rem);
+}
+
+.home-hero .title-sub {
+  margin: 0;
+  max-width: 56ch;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.home-block {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(20, 143, 119, 0.16);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 6px 24px rgba(15, 62, 54, 0.05);
+}
+
+.home-block h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.home-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 14px;
+}
+
+.quick-group-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.quick-mode-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.quick-mode-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.quick-mode-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+.quick-mode-tile {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(20, 143, 119, 0.18);
+  background: rgba(248, 252, 250, 0.94);
+  cursor: pointer;
+  color: var(--ink);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.quick-mode-tile.skill-l { border-left: 3.5px solid #2589bd; }
+.quick-mode-tile.skill-r { border-left: 3.5px solid #148f77; }
+
+.quick-mode-tile:hover {
+  transform: translateY(-2px);
+  background: #ffffff;
+  border-color: rgba(20, 143, 119, 0.48);
+  box-shadow: 0 8px 18px rgba(15, 62, 54, 0.08);
+}
+
+.quick-mode-tile:focus-visible {
+  outline: 2px solid var(--jade);
+  outline-offset: 2px;
+}
+
+.qm-name {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.qm-desc {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.home-feature-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.home-feature-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.home-feature-desc {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.58;
+  color: var(--muted);
+}
+
+.home-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.home-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 4px 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+  border-top: 1px solid rgba(20, 143, 119, 0.14);
+}
+
+.text-link-btn {
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  color: var(--jade-deep);
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.text-link-btn:hover { text-decoration: underline; }
+
+/* Single-Column 5-Stage Map */
+.map-single-shell {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 18px 20px 36px;
+}
+
+.map-foot-bar {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(20, 143, 119, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* Compact Combat Arena & Quick Practice Bar */
+.arena-stage-shell.arena-compact {
+  height: 184px;
+}
+
+.quick-practice-bar {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(20, 143, 119, 0.18);
+  border-radius: 14px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qp-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.qp-stats-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.qp-stats-line strong {
+  font-size: 0.98rem;
+  color: var(--ink);
+}
+
+.qp-mode-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qp-mode-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 143, 119, 0.22);
+  background: #f5fbf8;
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.qp-mode-chip:hover {
+  border-color: var(--jade);
+  background: #ffffff;
+}
+
+.qp-mode-chip.active {
+  background: var(--jade);
+  border-color: var(--jade);
+  color: #ffffff;
+}
+
 /* ==================== Responsive ==================== */
 @media (max-width: 1020px) {
-  .diag-charts-grid, .ab-cohort-grid, .error-rank-list, .playmode-pills { grid-template-columns: 1fr; }
+  .diag-charts-grid, .ab-cohort-grid, .error-rank-list, .playmode-pills, .home-feature-row { grid-template-columns: 1fr; }
+  .quick-mode-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quick-mode-grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wordbank-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vocab-main-grid { grid-template-columns: 1fr; }
   .vocab-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vocab-form { flex-direction: column; }
-  .topbar { height: auto; padding: 10px 14px; flex-wrap: wrap; }
-  .topbar-left { flex-wrap: wrap; gap: 10px; }
+  .topbar { height: auto; padding: 10px 12px; flex-wrap: wrap; gap: 8px; }
+  .topbar-left { flex-wrap: wrap; gap: 8px; width: 100%; }
+  .topbar-nav { flex-wrap: wrap; flex-shrink: 1; width: 100%; max-width: 100%; gap: 4px; }
+  .topbar-nav .nav-btn { padding: 5px 9px; font-size: 0.82rem; }
   .run-hud { padding-left: 0; border-left: none; gap: 8px 12px; width: 100%; flex-wrap: wrap; }
   .map-layout { grid-template-columns: 1fr; }
-  .arena-stage-shell { height: 200px; }
-  .hand-dock { position: static; grid-template-columns: 1fr; }
-  .pile-counter { height: 52px; flex-direction: row; gap: 10px; }
-  .game-card { width: 148px; min-height: 184px; transform: none; }
+  .arena-stage-shell, .arena-stage-shell.arena-compact { height: 152px; }
   .verdict-grid, .map-room-grid, .option-grid, .synonym-columns, .choice-grid-3, .choice-grid-2, .field-grid-2, .summary-stats, .analytics-kpi-grid { grid-template-columns: 1fr; }
   .title-stage {
+    padding: 18px 14px 36px;
     background-image:
-      linear-gradient(180deg, rgba(241, 247, 245, 0.72) 0%, rgba(241, 247, 245, 0.94) 55%, rgba(241, 247, 245, 0.98) 100%),
+      linear-gradient(180deg, rgba(241, 247, 245, 0.78) 0%, rgba(241, 247, 245, 0.95) 55%, rgba(241, 247, 245, 0.99) 100%),
       url('../assets/xianxia-cover.jpg');
     background-position: top center;
   }
+  .home-block { padding: 16px; }
   .dictation-form { flex-direction: column; }
   .realm-banner { flex-direction: column; align-items: stretch; }
   .realm-banner-bonus { text-align: left; }
+}
+
+@media (max-width: 560px) {
+  .quick-mode-grid.cols-3, .quick-mode-grid.cols-4 { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
