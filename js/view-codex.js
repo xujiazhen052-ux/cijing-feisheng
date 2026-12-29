@@ -14,6 +14,7 @@
       state.codexTab = initialTab;
     }
     renderCodexContent();
+    if (UI.pushModalHistory) UI.pushModalHistory('codexDialog');
     $('codexDialog').showModal();
   }
 

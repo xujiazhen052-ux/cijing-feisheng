@@ -21,24 +21,111 @@
     cambridgeTracks: [],
     codexTab: 'nemesis',
     waveAnimId: null,
-    timerIntervalId: null
+    timerIntervalId: null,
+    handlingPopstate: false,
+    currentRouteKey: ''
   };
 
-  /* ==================== Map Node Sigils ==================== */
-  function getRoomSvgGlyph(type, x, y) {
-    const g = {
-      listening_dictation: '<path d="M-9 0H-5L-2 -8L2 8L5 -5L7 2H10" stroke="#2383b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      listening_distractor: '<path d="M-8 -5L0 3L8 -5M-8 3L0 10L8 3" stroke="#2383b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      listening_map: '<polygon points="0,-10 4,0 0,10 -4,0" fill="rgba(35,131,184,0.22)" stroke="#2383b8" stroke-width="1.9"/>',
-      reading_tfng: '<path d="M0 -9V9M-9 -4H9M-9 -4L-12 4H-6Z M9 -4L6 4H12Z" stroke="#148f77" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
-      reading_synonym: '<path d="M-9 -4H7M4 -8L8 -4L4 0M9 4H-7M-4 0L-8 4L-4 8" stroke="#148f77" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      reading_heading: '<path d="M-8 -7H8M-8 -1H8M-8 5H2" stroke="#148f77" stroke-width="2.2" stroke-linecap="round"/>',
-      reading_summary: '<rect x="-8" y="-9" width="16" height="18" rx="2.5" stroke="#148f77" stroke-width="1.9" fill="rgba(20,143,119,0.12)"/><path d="M-4 -4H4M-4 0H4M-4 4H1" stroke="#148f77" stroke-width="1.7" stroke-linecap="round"/>',
-      elite: '<path d="M-8 -4C-8 -10 8 -10 8 -4V3L5 8H-5L-8 3Z" stroke="#d44732" stroke-width="2" fill="rgba(212,71,50,0.14)"/><circle cx="-3" cy="-2" r="1.5" fill="#d44732"/><circle cx="3" cy="-2" r="1.5" fill="#d44732"/>',
-      rest: '<path d="M0 -10C4 -4 8 -1 8 4C8 8 4 10 0 10C-4 10 -8 8 -8 4C-8 0 -4 -4 0 -10Z" stroke="#148f77" stroke-width="2" fill="rgba(20,143,119,0.18)"/>',
-      boss: '<path d="M-11 7L-8 -7L-2 0L0 -9L2 0L8 -7L11 7Z" stroke="#d44732" stroke-width="2" fill="rgba(212,71,50,0.22)" stroke-linejoin="round"/>'
-    };
-    return '<g transform="translate(' + x + ',' + y + ')">' + (g[type] || g.rest) + '</g>';
+  /* ==================== Unified Back-Bar, Breadcrumbs & History API ==================== */
+  function safeHistory(method, stateObj, hash) {
+    try { if (global.history && typeof global.history[method] === 'function') global.history[method](stateObj, '', hash || undefined); } catch (e) {}
+  }
+  function pushModalHistory(dialogId) {
+    if (!state.handlingPopstate) safeHistory('pushState', { spire: true, modal: dialogId, parentRoute: state.currentRouteKey }, '');
+  }
+  function clearModalHistoryIfNeeded() {
+    try { if (!state.handlingPopstate && global.history && global.history.state && global.history.state.modal) safeHistory('replaceState', { spire: true, route: state.currentRouteKey }, ''); } catch (e) {}
+  }
+  function syncRoute(routeInfo, replace) {
+    if (!routeInfo || !routeInfo.key) return;
+    const prevKey = state.currentRouteKey;
+    state.currentRouteKey = routeInfo.key;
+    if (!state.handlingPopstate && routeInfo.key !== prevKey) {
+      safeHistory((replace || !prevKey) ? 'replaceState' : 'pushState', Object.assign({ spire: true }, routeInfo), routeInfo.hash || '#home');
+    }
+    updateBackBar();
+  }
+
+  function getBackBarContext() {
+    if (state.view === 'title') return null;
+    if (state.view === 'vocab') {
+      const sub = (global.SpireVocabTrainer && global.SpireVocabTrainer.getSubTab) ? global.SpireVocabTrainer.getSubTab() : 'practice';
+      return sub === 'browse'
+        ? { backLabel: '返回听写', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', action: 'vocab_practice' }, { label: '词表与错词本', current: true }] }
+        : { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', current: true }] };
+    }
+    if (state.view === 'combat' && state.run && state.run.isQuickPractice) {
+      const modeName = (state.combat && Engine.ROOM_META[state.combat.mode] && Engine.ROOM_META[state.combat.mode].label) || '雅思题型';
+      return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '自由练习', action: 'home' }, { label: modeName, current: true }] };
+    }
+    if (state.view === 'map') return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', current: true }] };
+    if (state.view === 'combat' || state.view === 'rest' || state.view === 'loot') {
+      const floor = (state.run && state.run.floor) || 1;
+      const tail = state.view === 'rest' ? '灵泉休整' : (state.view === 'loot' ? '通关' : ((state.combat && Engine.ROOM_META[state.combat.mode]) ? Engine.ROOM_META[state.combat.mode].label : '试炼'));
+      return { backLabel: '返回路线图', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '第 ' + floor + ' 关 · ' + tail, current: true }] };
+    }
+    if (state.view === 'end') return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '本局复盘', current: true }] };
+    return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }] };
+  }
+
+  function updateBackBar() {
+    const bar = $('subnavBackBar');
+    if (!bar) return;
+    const ctx = getBackBarContext();
+    bar.hidden = !ctx;
+    if (!ctx) return;
+    if ($('globalBackLabel')) $('globalBackLabel').textContent = ctx.backLabel;
+    const crumbEl = $('subnavBreadcrumb');
+    if (!crumbEl) return;
+    crumbEl.innerHTML = ctx.crumbs.map(function (item, idx) {
+      const sep = idx > 0 ? '<span class="crumb-sep" aria-hidden="true">/</span>' : '';
+      return item.current
+        ? (sep + '<span class="crumb-current">' + Engine.escapeHtml(item.label) + '</span>')
+        : (sep + '<button type="button" class="crumb-link" data-crumb-action="' + Engine.escapeHtml(item.action) + '">' + Engine.escapeHtml(item.label) + '</button>');
+    }).join('');
+    crumbEl.querySelectorAll('[data-crumb-action]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        Sound.SFX.click();
+        const act = btn.getAttribute('data-crumb-action');
+        if (act === 'home') renderTitle();
+        else if (act === 'map') startClimbOrResume(false);
+        else if (act === 'vocab_practice' && global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab('practice');
+      });
+    });
+  }
+
+  function goBack() {
+    const openDialog = document.querySelector('dialog.spire-dialog[open]');
+    if (openDialog) { openDialog.close(); return true; }
+    if (state.view === 'title') return false;
+    Sound.SFX.click();
+    if (state.view === 'vocab' && global.SpireVocabTrainer && global.SpireVocabTrainer.getSubTab && global.SpireVocabTrainer.getSubTab() === 'browse') {
+      global.SpireVocabTrainer.setSubTab('practice');
+      return true;
+    }
+    if ((state.view === 'combat' && state.run && !state.run.isQuickPractice) || state.view === 'rest' || state.view === 'loot') {
+      if (UI.renderMap) UI.renderMap();
+      return true;
+    }
+    renderTitle();
+    return true;
+  }
+
+  function handlePopState(e) {
+    const openDialog = document.querySelector('dialog.spire-dialog[open]');
+    if (openDialog) { state.handlingPopstate = true; openDialog.close(); state.handlingPopstate = false; return; }
+    const st = (e && e.state && e.state.spire) ? e.state : null;
+    state.handlingPopstate = true;
+    try {
+      if (!st || st.view === 'title' || st.key === 'title') renderTitle();
+      else if (st.view === 'map' || st.view === 'stage') startClimbOrResume(false);
+      else if (st.view === 'practice') startQuickPractice(st.mode || 'listening_dictation');
+      else if (st.view === 'vocab') {
+        if (state.view !== 'vocab') openVocabTrainer();
+        if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab(st.subTab || 'practice', true);
+        syncRoute({ key: 'vocab:' + (st.subTab || 'practice'), view: 'vocab', subTab: st.subTab || 'practice', hash: st.subTab === 'browse' ? '#vocab-browse' : '#vocab' }, true);
+      } else renderTitle();
+    } finally { state.handlingPopstate = false; }
   }
 
   /* ==================== Toast, HUD, Timer & Wave Helpers ==================== */
@@ -94,6 +181,7 @@
   function updateTopHud() {
     updateRealmHud();
     const hud = $('runHud');
+    const homeBtn = $('navHomeBtn');
     const practiceBtn = $('navPracticeBtn');
     const mapBtn = $('navMapBtn');
     const vocabBtn = $('navVocabBtn');
@@ -101,9 +189,11 @@
     const isQuick = Boolean(state.view === 'combat' && state.run && state.run.isQuickPractice);
     const isClimb = Boolean((state.view === 'map' || state.view === 'rest' || state.view === 'loot' || (state.view === 'combat' && state.run && !state.run.isQuickPractice)));
 
+    if (homeBtn) homeBtn.classList.toggle('active', state.view === 'title');
     if (practiceBtn) practiceBtn.classList.toggle('active', isQuick);
     if (mapBtn) mapBtn.classList.toggle('active', isClimb);
     if (vocabBtn) vocabBtn.classList.toggle('active', state.view === 'vocab');
+    updateBackBar();
 
     if (!hud) return;
     const r = state.run;
@@ -244,9 +334,18 @@
       global.SpireVocabTrainer.mount($('stage'), {
         awardCultivation: function (xp) { awardCultivation(xp, false); },
         showToast: showToast,
-        onExit: renderTitle
+        onExit: renderTitle,
+        onSubTabChange: function (tabName) {
+          syncRoute({
+            key: 'vocab:' + tabName,
+            view: 'vocab',
+            subTab: tabName,
+            hash: tabName === 'browse' ? '#vocab-browse' : '#vocab'
+          }, false);
+        }
       });
     }
+    syncRoute({ key: 'vocab:practice', view: 'vocab', subTab: 'practice', hash: '#vocab' }, false);
   }
 
   function startClimbOrResume(forceNew) {
@@ -288,6 +387,7 @@
     Arena.detach();
     state.view = 'title';
     updateTopHud();
+    syncRoute({ key: 'title', view: 'title', hash: '#home' }, false);
 
     const meta = Engine.loadMeta();
     const savedRun = Engine.loadRun();
@@ -356,34 +456,11 @@
         '</div>' +
       '</section>';
 
-    document.querySelectorAll('[data-quick-mode]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        Sound.SFX.click();
-        startQuickPractice(btn.getAttribute('data-quick-mode'));
-      });
-    });
-
-    $('startRunBtn').addEventListener('click', function () {
-      Sound.SFX.click();
-      startClimbOrResume(false);
-    });
-
-    if ($('restartRunBtn')) {
-      $('restartRunBtn').addEventListener('click', function () {
-        Sound.SFX.click();
-        startClimbOrResume(true);
-      });
-    }
-
-    $('openVocabFromTitleBtn').addEventListener('click', function () {
-      Sound.SFX.click();
-      openVocabTrainer();
-    });
-
-    $('homeOpenCodexBtn').addEventListener('click', function () {
-      Sound.SFX.click();
-      UI.openCodexDialog('analytics');
-    });
+    document.querySelectorAll('[data-quick-mode]').forEach(function (btn) { btn.addEventListener('click', function () { Sound.SFX.click(); startQuickPractice(btn.getAttribute('data-quick-mode')); }); });
+    $('startRunBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
+    if ($('restartRunBtn')) $('restartRunBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(true); });
+    $('openVocabFromTitleBtn').addEventListener('click', function () { Sound.SFX.click(); openVocabTrainer(); });
+    $('homeOpenCodexBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openCodexDialog('analytics'); });
   }
 
   /* ==================== Optional API Settings Dialog ==================== */
@@ -402,6 +479,7 @@
     $('customTopicInput').value = cfg.customTopic || ''; $('autoAiRoomsCheck').checked = Boolean(cfg.autoAiRooms);
     $('apiTestMsg').hidden = true;
     syncProtocolFields(isWeb && cfg.protocol === 'antigravity' ? 'gemini' : cfg.protocol);
+    pushModalHistory('apiDialog');
     dlg.showModal();
   }
 
@@ -427,19 +505,10 @@
   /* ==================== Global Shell Wiring & Bootstrap ==================== */
   function bindGlobalEvents() {
     $('brandHomeBtn').addEventListener('click', function () { Sound.SFX.click(); renderTitle(); });
-    if ($('navPracticeBtn')) {
-      $('navPracticeBtn').addEventListener('click', function () {
-        Sound.SFX.click();
-        const curMode = (state.combat && state.combat.mode) || 'listening_dictation';
-        startQuickPractice(curMode);
-      });
-    }
-    if ($('navMapBtn')) {
-      $('navMapBtn').addEventListener('click', function () {
-        Sound.SFX.click();
-        startClimbOrResume(false);
-      });
-    }
+    if ($('navHomeBtn')) $('navHomeBtn').addEventListener('click', function () { Sound.SFX.click(); renderTitle(); });
+    if ($('globalBackBtn')) $('globalBackBtn').addEventListener('click', function () { goBack(); });
+    if ($('navPracticeBtn')) $('navPracticeBtn').addEventListener('click', function () { Sound.SFX.click(); startQuickPractice((state.combat && state.combat.mode) || 'listening_dictation'); });
+    if ($('navMapBtn')) $('navMapBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
     if ($('navVocabBtn')) $('navVocabBtn').addEventListener('click', function () { Sound.SFX.click(); openVocabTrainer(); });
     $('navCodexBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openCodexDialog(); });
     if ($('navAudioBtn')) $('navAudioBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openLibraryDialog(); });
@@ -447,7 +516,14 @@
     $('navMuteBtn').addEventListener('click', function () { const m = Sound.setMuted(!Sound.isMuted()); $('navMuteBtn').textContent = m ? '🔇' : '🔊'; showToast(m ? '音效已静音' : '音效已开启'); });
 
     document.querySelectorAll('[data-close-dialog]').forEach(function (btn) { btn.addEventListener('click', function () { const dlg = $(btn.getAttribute('data-close-dialog')); if (dlg) dlg.close(); }); });
-    document.querySelectorAll('dialog.spire-dialog').forEach(function (dlg) { dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); }); });
+    document.querySelectorAll('dialog.spire-dialog').forEach(function (dlg) {
+      dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+      dlg.addEventListener('close', function () { clearModalHistoryIfNeeded(); });
+    });
+
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('popstate', handlePopState);
+    }
 
     document.querySelectorAll('input[name="protocol"]').forEach(function (r) { r.addEventListener('change', function () { syncProtocolFields(r.value); }); });
     $('toggleKeyVisBtn').addEventListener('click', function () { const inp = $('apiKeyInput'); const h = inp.type === 'password'; inp.type = h ? 'text' : 'password'; $('toggleKeyVisBtn').textContent = h ? '隐藏' : '显示'; });
@@ -469,6 +545,20 @@
     if (UI.bindLibraryEvents) UI.bindLibraryEvents();
 
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (document.querySelector('dialog.spire-dialog[open]')) return;
+        const active = document.activeElement;
+        const tag = active && active.tagName ? active.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+          if (typeof active.blur === 'function') active.blur();
+          return;
+        }
+        if (state.view !== 'title') {
+          e.preventDefault();
+          goBack();
+          return;
+        }
+      }
       if (UI.handleCombatKeydown) UI.handleCombatKeydown(e);
     });
   }
@@ -505,13 +595,16 @@
   const UI = {
     $: $,
     state: state,
-    getRoomSvgGlyph: getRoomSvgGlyph,
     showToast: showToast,
     isAiReady: isAiReady,
     updateApiStatusDot: updateApiStatusDot,
     updateRealmHud: updateRealmHud,
     awardCultivation: awardCultivation,
     updateTopHud: updateTopHud,
+    syncRoute: syncRoute,
+    pushModalHistory: pushModalHistory,
+    updateBackBar: updateBackBar,
+    goBack: goBack,
     stopRoundTimer: stopRoundTimer,
     startRoundTimer: startRoundTimer,
     getRoundElapsedMs: getRoundElapsedMs,

@@ -10,6 +10,22 @@
   const $ = UI.$;
   const state = UI.state;
 
+  function getRoomSvgGlyph(type, x, y) {
+    const g = {
+      listening_dictation: '<path d="M-9 0H-5L-2 -8L2 8L5 -5L7 2H10" stroke="#2383b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      listening_distractor: '<path d="M-8 -5L0 3L8 -5M-8 3L0 10L8 3" stroke="#2383b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      listening_map: '<polygon points="0,-10 4,0 0,10 -4,0" fill="rgba(35,131,184,0.22)" stroke="#2383b8" stroke-width="1.9"/>',
+      reading_tfng: '<path d="M0 -9V9M-9 -4H9M-9 -4L-12 4H-6Z M9 -4L6 4H12Z" stroke="#148f77" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
+      reading_synonym: '<path d="M-9 -4H7M4 -8L8 -4L4 0M9 4H-7M-4 0L-8 4L-4 8" stroke="#148f77" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      reading_heading: '<path d="M-8 -7H8M-8 -1H8M-8 5H2" stroke="#148f77" stroke-width="2.2" stroke-linecap="round"/>',
+      reading_summary: '<rect x="-8" y="-9" width="16" height="18" rx="2.5" stroke="#148f77" stroke-width="1.9" fill="rgba(20,143,119,0.12)"/><path d="M-4 -4H4M-4 0H4M-4 4H1" stroke="#148f77" stroke-width="1.7" stroke-linecap="round"/>',
+      elite: '<path d="M-8 -4C-8 -10 8 -10 8 -4V3L5 8H-5L-8 3Z" stroke="#d44732" stroke-width="2" fill="rgba(212,71,50,0.14)"/><circle cx="-3" cy="-2" r="1.5" fill="#d44732"/><circle cx="3" cy="-2" r="1.5" fill="#d44732"/>',
+      rest: '<path d="M0 -10C4 -4 8 -1 8 4C8 8 4 10 0 10C-4 10 -8 8 -8 4C-8 0 -4 -4 0 -10Z" stroke="#148f77" stroke-width="2" fill="rgba(20,143,119,0.18)"/>',
+      boss: '<path d="M-11 7L-8 -7L-2 0L0 -9L2 0L8 -7L11 7Z" stroke="#d44732" stroke-width="2" fill="rgba(212,71,50,0.22)" stroke-linejoin="round"/>'
+    };
+    return '<g transform="translate(' + x + ',' + y + ')">' + (g[type] || g.rest) + '</g>';
+  }
+
   /* ==================== 5-Stage Fast Climb Map (5 关快节奏闯关) ==================== */
   function renderMap() {
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -26,6 +42,7 @@
     const run = state.run;
     Engine.saveRun(run);
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'map', view: 'map', hash: '#climb' }, false);
 
     const selectable = Engine.getSelectableNodeIds(run);
     const meta = Engine.loadMeta();
@@ -112,10 +129,7 @@
               '<input type="checkbox" id="mapPreferLatestToggle"' + (run.preferLatest !== false ? ' checked' : '') + '>' +
               '<span>优先刷剑19–21最新真题</span>' +
             '</label>' +
-            '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-              '<button type="button" class="ghost-btn" id="mapToQuickBtn">改用自由选题直练</button>' +
-              '<button type="button" class="ghost-btn" id="mapRestartBtn">重新生成路线</button>' +
-            '</div>' +
+            '<button type="button" class="ghost-btn" id="mapRestartBtn">重新生成路线</button>' +
           '</div>' +
         '</section>' +
       '</div>';
@@ -137,10 +151,6 @@
       run.preferLatest = e.target.checked;
       Engine.saveRun(run);
       UI.showToast(run.preferLatest ? '已开启：优先刷剑19–21最新真题' : '已切换：全题库随机混刷');
-    });
-    $('mapToQuickBtn').addEventListener('click', function () {
-      Sound.SFX.click();
-      UI.renderTitle();
     });
     $('mapRestartBtn').addEventListener('click', function () {
       Sound.SFX.click();
@@ -168,6 +178,7 @@
   function renderLoot() {
     const l = state.lootData;
     const run = state.run;
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:loot:' + (run ? run.floor : 1), view: 'stage', hash: '#climb-clear' }, true);
     const breakthroughBanner = l.brokeThrough
       ? '<p class="relic-hint-line" style="margin-bottom:14px;">境界突破！已晋升至 <strong>【' + Engine.escapeHtml(l.brokeThrough) + '】</strong>。</p>'
       : '';
@@ -196,6 +207,7 @@
   function renderRestCamp() {
     state.view = 'rest';
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:rest', view: 'stage', hash: '#climb-rest' }, false);
     const run = state.run;
     const healAmt = Math.round(run.maxHp * 0.5);
 
@@ -220,6 +232,7 @@
 
   function renderEndScreen(isVictory) {
     const r = state.run;
+    if (UI.syncRoute) UI.syncRoute({ key: 'end', view: 'end', hash: '#climb-summary' }, true);
     const meta = Engine.loadMeta();
     const rInfo = Engine.getRealmInfo(meta.cultivationXp);
     const lBand = Engine.estimateBand(meta.listeningCorrect, meta.listeningTotal, meta.elo.listening);
@@ -254,6 +267,7 @@
     $('openEndCodexBtn').addEventListener('click', function () { UI.openCodexDialog('analytics'); });
   }
 
+  UI.getRoomSvgGlyph = getRoomSvgGlyph;
   UI.renderMap = renderMap;
   UI.enterNode = enterNode;
   UI.renderLoot = renderLoot;

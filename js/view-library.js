@@ -34,6 +34,7 @@
       $('libTabAudio').hidden = false;
       $('libTabPdf').hidden = true;
       $('openPdfExternalBtn').hidden = true;
+      if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
       dlg.showModal();
       return;
     }
@@ -57,7 +58,10 @@
 
     if (o.tab) state.libTab = o.tab;
     renderLibraryView();
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) {
+      if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
+      dlg.showModal();
+    }
   }
 
   function renderLibraryView() {

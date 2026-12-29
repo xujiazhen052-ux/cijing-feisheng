@@ -625,7 +625,6 @@
                 '<button type="button" class="seg-tab' + (subTab === 'practice' ? ' active' : '') + '" data-vocab-subtab="practice">听写道场</button>' +
                 '<button type="button" class="seg-tab' + (subTab === 'browse' ? ' active' : '') + '" data-vocab-subtab="browse">词表与错词本</button>' +
               '</div>' +
-              '<button type="button" class="ghost-btn" id="vocabBackHomeBtn">返回首页</button>' +
             '</div>' +
           '</div>' +
 
@@ -697,22 +696,22 @@
     }
   }
 
-  function bindShellEvents() {
-    const backBtn = document.getElementById('vocabBackHomeBtn');
-    if (backBtn) backBtn.addEventListener('click', function () {
-      if (global.SpireSound) global.SpireSound.SFX.click();
-      if (hooks.onExit) hooks.onExit();
-    });
+  function setSubTab(nextTab, silent) {
+    const clean = nextTab === 'browse' ? 'browse' : 'practice';
+    subTab = clean;
+    if (subTab !== 'practice' && global.SpireSound) global.SpireSound.stopSpeech();
+    render();
+    if (!silent && hooks.onSubTabChange) hooks.onSubTabChange(subTab);
+    if (subTab === 'practice' && getCurrentWord() && !sessionFinished) {
+      setTimeout(function () { speakCurrentWord(0.94, true); }, 180);
+    }
+  }
 
+  function bindShellEvents() {
     document.querySelectorAll('[data-vocab-subtab]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (global.SpireSound) global.SpireSound.SFX.click();
-        subTab = btn.getAttribute('data-vocab-subtab');
-        if (subTab !== 'practice' && global.SpireSound) global.SpireSound.stopSpeech();
-        render();
-        if (subTab === 'practice' && getCurrentWord() && !sessionFinished) {
-          setTimeout(function () { speakCurrentWord(0.94, true); }, 180);
-        }
+        setSubTab(btn.getAttribute('data-vocab-subtab'), false);
       });
     });
 
@@ -882,6 +881,7 @@
         subTab = 'practice';
         buildQueue(w);
         render();
+        if (hooks.onSubTabChange) hooks.onSubTabChange('practice');
         setTimeout(function () { speakCurrentWord(0.94, false); }, 160);
       });
     });
@@ -939,6 +939,8 @@
   global.SpireVocabTrainer = {
     mount: mount,
     unmount: unmount,
+    getSubTab: function () { return subTab; },
+    setSubTab: setSubTab,
     getStats: getStats,
     checkWordMatch: checkWordMatch
   };

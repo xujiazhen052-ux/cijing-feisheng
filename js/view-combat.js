@@ -72,6 +72,7 @@
     };
 
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + cleanMode, view: 'practice', mode: cleanMode, hash: '#practice-' + cleanMode }, false);
     $('stage').innerHTML = '<div class="combat-wrap quick-practice-wrap" id="combatWrap"><div id="combatBody"></div></div>';
     loadNextRoundItem(false);
   }
@@ -121,6 +122,7 @@
 
     Engine.saveRun(run);
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
 
     $('stage').innerHTML =
       '<div class="combat-wrap" id="combatWrap">' +
@@ -225,6 +227,7 @@
       if (targetPhase !== c.enemy.phaseIndex && phases[targetPhase]) {
         c.enemy.phaseIndex = targetPhase;
         c.mode = phases[targetPhase];
+        if (UI.updateBackBar) UI.updateBackBar();
         UI.showToast('终极关切换至第 ' + (targetPhase + 1) + ' 阶段：' + Engine.ROOM_META[c.mode].label);
       }
     }
@@ -429,6 +432,7 @@
     UI.awardCultivation(xpGain, true);
     Engine.saveRun(run);
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     syncArena();
 
     return { dmg: dmg, xpGain: xpGain, extraNote: ' · +' + xpGain + ' 修为' };
@@ -458,6 +462,7 @@
     Arena.triggerEnemyStrike(hpLoss, blocked);
     Engine.saveRun(run);
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     syncArena();
     return { rawAtk: rawAtk, blocked: blocked, hpLoss: hpLoss, halfNote: '' };
   }
@@ -521,6 +526,7 @@
     state.view = 'loot';
     Engine.saveRun(run);
     UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     UI.renderLoot();
   }
 
@@ -576,7 +582,6 @@
             '<div class="dock-right">' +
               '<button type="button" class="ghost-btn" id="focusHintBtn"' + (c.turnResolved || c.loadingAi || c.usedHintThisRound ? ' disabled' : '') + '>💡 线索提示</button>' +
               aiBtnHtml +
-              '<button type="button" class="ghost-btn" id="qpBackHomeBtn">返回首页</button>' +
             '</div>' +
           '</div>' +
           '<div class="qp-mode-strip" role="tablist" aria-label="切换题型">' + switcherHtml + '</div>' +
@@ -597,7 +602,6 @@
         '<div class="dock-right">' +
           '<button type="button" class="ghost-btn" id="focusHintBtn"' + (c.turnResolved || c.loadingAi || c.usedHintThisRound ? ' disabled' : '') + '>💡 线索提示</button>' +
           aiBtnHtml +
-          '<button type="button" class="ghost-btn" id="combatBackMapBtn">返回路线图</button>' +
         '</div>' +
       '</div>' +
       deskHtml;
@@ -907,12 +911,10 @@
         Sound.stopSpeech();
         c.mode = nextMode;
         if (state.run) state.run.practiceMode = nextMode;
+        if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + nextMode, view: 'practice', mode: nextMode, hash: '#practice-' + nextMode }, true);
         loadNextRoundItem(false);
       });
     });
-
-    if ($('qpBackHomeBtn')) $('qpBackHomeBtn').addEventListener('click', function () { Sound.SFX.click(); UI.renderTitle(); });
-    if ($('combatBackMapBtn')) $('combatBackMapBtn').addEventListener('click', function () { Sound.SFX.click(); UI.renderMap(); });
 
     if ($('focusHintBtn')) {
       $('focusHintBtn').addEventListener('click', function () {
