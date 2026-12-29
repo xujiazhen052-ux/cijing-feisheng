@@ -175,12 +175,13 @@
     const strip = $('arenaTopStrip');
     if (strip) {
       const modeInfo = Engine.ROOM_META[c.mode] || { label: c.mode };
+      const displayFloor = (c.node && c.node.floor) || (r.floor + 1) || 1;
       const dots = c.enemy.isBoss
         ? '<span class="boss-phase-dots">' + c.enemy.phases.map(function (_, i) {
             return '<span class="phase-dot ' + (i < c.enemy.phaseIndex ? 'done' : (i === c.enemy.phaseIndex ? 'active' : '')) + '"></span>';
           }).join('') + '</span>'
         : '';
-      strip.innerHTML = '<span>第 ' + r.floor + '/5 关 · ' + Engine.escapeHtml(modeInfo.label) + '</span>' + dots;
+      strip.innerHTML = '<span>第 ' + displayFloor + '/5 关 · ' + Engine.escapeHtml(modeInfo.label) + '</span>' + dots;
     }
   }
 
@@ -541,6 +542,7 @@
     Sound.SFX.victory();
 
     run.runStats.roomsCleared += 1;
+    if (c.node && Engine.completeNode) Engine.completeNode(run, c.node);
 
     const clearXp = c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26);
     const cultRes = UI.awardCultivation(clearXp, false);
@@ -592,7 +594,7 @@
     if (!body || !c) return;
 
     const deskHtml = c.loadingAi
-      ? '<section class="encounter-desk"><h2>AI 正在生成新题…</h2><p class="muted-note">请稍候片刻，如超时将自动切回内置题库。</p></section>'
+      ? '<section class="encounter-desk"><h2>AI 正在生成新题…</h2><p class="muted-note">请稍候片刻，超过 20 秒将自动切回内置精编题库，也可随时手动取消。</p><div style="margin-top:12px;"><button type="button" class="ghost-btn" id="cancelAiLoadBtn">取消等待，改用内置题库</button></div></section>'
       : renderEncounterDesk();
 
     const aiBtnHtml = (c.mode !== 'listening_map' && UI.isAiReady())
@@ -979,6 +981,15 @@
       });
     });
 
+    if ($('cancelAiLoadBtn')) {
+      $('cancelAiLoadBtn').addEventListener('click', function () {
+        if (!c.loadingAi) return;
+        Sound.SFX.click();
+        cancelPendingAi();
+        UI.showToast('已取消 AI 等待，切换至内置精编题库');
+        applyEncounterItem(Engine.pickFromBank(state.run, c.mode, !c.isQuickPractice && c.enemy.isElite, { excludeNemesisKeys: c.seenNemesisKeys }));
+      });
+    }
     if ($('forgeAiQuestionBtn')) {
       $('forgeAiQuestionBtn').addEventListener('click', function () {
         Sound.stopSpeech();

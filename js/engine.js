@@ -115,6 +115,106 @@
     return Math.max(min, Math.min(max, n));
   }
 
+  function isValidItemSnapshot(mode, snap) {
+    if (!snap || typeof snap !== 'object' || Array.isArray(snap)) return false;
+    if (mode === 'listening_dictation') {
+      return typeof snap.spoken === 'string' && snap.spoken.trim().length > 0 &&
+        Array.isArray(snap.answers) && snap.answers.some(function (a) { return typeof a === 'string' && a.trim().length > 0; }) &&
+        typeof snap.displayAnswer === 'string' && snap.displayAnswer.trim().length > 0;
+    }
+    if (mode === 'listening_distractor') {
+      return typeof snap.question === 'string' && snap.question.trim().length > 0 &&
+        Array.isArray(snap.lines) && snap.lines.length > 0 &&
+        snap.lines.every(function (l) { return l && typeof l.text === 'string' && l.text.trim().length > 0; }) &&
+        Array.isArray(snap.options) && snap.options.length >= 2 &&
+        snap.options.every(function (o) { return typeof o === 'string' && o.trim().length > 0; }) &&
+        Number.isInteger(snap.correctIndex) && snap.correctIndex >= 0 && snap.correctIndex < snap.options.length;
+    }
+    if (mode === 'reading_heading') {
+      return typeof snap.paragraph === 'string' && snap.paragraph.trim().length > 0 &&
+        Array.isArray(snap.options) && snap.options.length >= 2 &&
+        snap.options.every(function (o) { return typeof o === 'string' && o.trim().length > 0; }) &&
+        Number.isInteger(snap.correctIndex) && snap.correctIndex >= 0 && snap.correctIndex < snap.options.length;
+    }
+    if (mode === 'reading_tfng') {
+      return Array.isArray(snap.sentences) && snap.sentences.length > 0 &&
+        snap.sentences.every(function (s) { return s && typeof s.text === 'string' && s.text.trim().length > 0; }) &&
+        Array.isArray(snap.claims) && snap.claims.length > 0 &&
+        snap.claims.every(function (c) {
+          return c && typeof c.statement === 'string' && c.statement.trim().length > 0 &&
+            ['TRUE', 'FALSE', 'NOT GIVEN'].includes(c.verdict);
+        });
+    }
+    if (mode === 'reading_synonym') {
+      return Array.isArray(snap.pairs) && snap.pairs.length >= 3 &&
+        snap.pairs.every(function (p) { return p && typeof p.stem === 'string' && p.stem.trim().length > 0 && typeof p.match === 'string' && p.match.trim().length > 0; });
+    }
+    if (mode === 'reading_summary') {
+      if (!Array.isArray(snap.paragraphs) || !snap.paragraphs.length || !Array.isArray(snap.tasks) || !snap.tasks.length) return false;
+      const isPara = snap.subtype === 'para_match';
+      const isWb = !isPara && snap.inputMode === 'wordbank';
+      return snap.tasks.every(function (t) {
+        if (!t || typeof t !== 'object') return false;
+        if (isPara) {
+          return Array.isArray(t.options) && t.options.length >= 2 &&
+            Number.isInteger(t.correctIndex) && t.correctIndex >= 0 && t.correctIndex < t.options.length;
+        }
+        if (isWb) return Array.isArray(t.wordBank) && t.wordBank.length > 0 && typeof t.displayAnswer === 'string' && t.displayAnswer.trim().length > 0;
+        return (typeof t.displayAnswer === 'string' && t.displayAnswer.trim().length > 0) || (Array.isArray(t.answers) && t.answers.length > 0);
+      });
+    }
+    if (mode === 'listening_map') {
+      return Array.isArray(snap.missions) && snap.missions.length > 0 && Array.isArray(snap.pins) && snap.pins.length > 0;
+    }
+    return false;
+  }
+
+  function sanitizeNemesisPool(list) {
+    if (!Array.isArray(list)) return [];
+    const validModes = ['listening_dictation', 'listening_distractor', 'listening_map', 'reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary'];
+    const out = [];
+    const seenKeys = new Set();
+    for (let i = 0; i < list.length && out.length < 60; i++) {
+      const m = list[i];
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      if (typeof m.key !== 'string' || !m.key.trim() || !validModes.includes(m.mode)) continue;
+      if (seenKeys.has(m.key)) continue;
+      const itemId = typeof m.itemId === 'string' && m.itemId.trim() ? m.itemId.trim() : m.key.slice(m.mode.length + 1);
+      if (!itemId) continue;
+      let cleanSnap = null;
+      if (m.snapshot != null) {
+        if (isValidItemSnapshot(m.mode, m.snapshot)) {
+          cleanSnap = m.snapshot;
+        } else {
+          // Drop corrupted AI snapshot; if this mistake has no static bank counterpart, drop the broken entry completely
+          const lookupId = (typeof m.parentId === 'string' && m.parentId) ? m.parentId : itemId.split('#')[0];
+          const inBank = getBankByMode(m.mode).some(function (b) { return b.id === lookupId; });
+          if (!inBank) continue;
+        }
+      }
+      seenKeys.add(m.key);
+      out.push({
+        key: m.key,
+        mode: m.mode,
+        itemId: itemId,
+        parentId: (typeof m.parentId === 'string' && m.parentId.trim()) ? m.parentId.trim() : itemId.split('#')[0],
+        subIndex: Math.round(clampNum(m.subIndex, 0, 99, 0)),
+        label: typeof m.label === 'string' && m.label.trim() ? m.label.slice(0, 80) : '错题心魔',
+        trap: typeof m.trap === 'string' ? m.trap.slice(0, 80) : '',
+        correctAnswer: typeof m.correctAnswer === 'string' ? m.correctAnswer.slice(0, 120) : '',
+        lastUserAnswer: typeof m.lastUserAnswer === 'string' ? m.lastUserAnswer.slice(0, 120) : '',
+        paraphrase: (m.paraphrase && typeof m.paraphrase === 'object' && typeof m.paraphrase.stem === 'string' && typeof m.paraphrase.match === 'string')
+          ? { stem: m.paraphrase.stem, match: m.paraphrase.match }
+          : null,
+        snapshot: cleanSnap,
+        hitsRemaining: Math.round(clampNum(m.hitsRemaining, 1, 5, 3)),
+        dueAfterSeq: Math.round(clampNum(m.dueAfterSeq, 0, 10000000, 0)),
+        lastMissedAt: typeof m.lastMissedAt === 'string' ? m.lastMissedAt.slice(0, 20) : ''
+      });
+    }
+    return out;
+  }
+
   function sanitizeMeta(parsed) {
     const base = defaultMeta();
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
@@ -147,7 +247,8 @@
           cleanRatings[k] = {
             rating: Math.round(clampNum(rec.rating, 400, 2600, 1200)),
             attempts: Math.round(clampNum(rec.attempts, 0, 100000, 0)),
-            correct: Math.round(clampNum(rec.correct, 0, 100000, 0))
+            correct: Math.round(clampNum(rec.correct, 0, 100000, 0)),
+            avgTimeMs: Math.round(clampNum(rec.avgTimeMs, 0, 600000, 0))
           };
         }
       });
@@ -159,9 +260,7 @@
     base.recentItemIds = Array.isArray(parsed.recentItemIds)
       ? parsed.recentItemIds.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 40)
       : [];
-    base.nemesisPool = Array.isArray(parsed.nemesisPool)
-      ? parsed.nemesisPool.filter(function (m) { return m && typeof m === 'object' && typeof m.key === 'string' && typeof m.mode === 'string'; }).slice(0, 60)
-      : [];
+    base.nemesisPool = sanitizeNemesisPool(parsed.nemesisPool);
     base.paraphraseArchive = Array.isArray(parsed.paraphraseArchive)
       ? parsed.paraphraseArchive.filter(function (p) { return p && typeof p === 'object' && typeof p.stem === 'string' && typeof p.match === 'string'; }).slice(0, 80)
       : [];
@@ -240,40 +339,115 @@
     }
   }
 
+  function canReachFinalFloor(map, nodeById, startIds, finalFloorIdx) {
+    const queue = startIds.slice();
+    const seen = new Set(queue);
+    while (queue.length) {
+      const id = queue.shift();
+      const info = nodeById[id];
+      if (!info) continue;
+      if (info.rowIdx === finalFloorIdx) return true;
+      const nexts = info.node.nextIds || [];
+      for (let i = 0; i < nexts.length; i++) {
+        if (!seen.has(nexts[i]) && nodeById[nexts[i]]) {
+          seen.add(nexts[i]);
+          queue.push(nexts[i]);
+        }
+      }
+    }
+    return false;
+  }
+
   function validateRunStructure(run) {
     if (!run || typeof run !== 'object' || Array.isArray(run)) return null;
     if (run.status !== 'map') return null;
     if (!Array.isArray(run.map) || !run.map.length) return null;
-    const validMap = run.map.every(function (row) {
-      return Array.isArray(row) && row.length > 0 && row.every(function (n) {
-        return n && typeof n === 'object' && typeof n.id === 'string' && typeof n.type === 'string' && Boolean(ROOM_META[n.type]) && Array.isArray(n.nextIds);
-      });
-    });
-    if (!validMap) return null;
+
+    // 1. Validate every floor/node and index nodes by ID
+    const nodeById = {};
+    for (let r = 0; r < run.map.length; r++) {
+      const row = run.map[r];
+      if (!Array.isArray(row) || !row.length) return null;
+      for (let c = 0; c < row.length; c++) {
+        const n = row[c];
+        if (!n || typeof n !== 'object' || typeof n.id !== 'string' || !n.id.trim()) return null;
+        if (typeof n.type !== 'string' || !ROOM_META[n.type] || !Array.isArray(n.nextIds)) return null;
+        if (nodeById[n.id]) return null; // duplicate node ID
+        n.floor = r + 1;
+        nodeById[n.id] = { node: n, rowIdx: r };
+      }
+    }
+
+    // 2. Validate directed edges strictly point to the next floor and no non-final node is a dead end
+    const lastRowIdx = run.map.length - 1;
+    for (let r = 0; r < run.map.length; r++) {
+      const row = run.map[r];
+      for (let c = 0; c < row.length; c++) {
+        const n = row[c];
+        if (r === lastRowIdx) {
+          n.nextIds = [];
+        } else {
+          const cleanNext = Array.from(new Set(n.nextIds.filter(function (nid) {
+            return typeof nid === 'string' && nodeById[nid] && nodeById[nid].rowIdx === r + 1;
+          })));
+          if (!cleanNext.length) return null; // broken graph: dead end before boss
+          n.nextIds = cleanNext;
+        }
+      }
+    }
+
+    // 3. Verify reachability from Floor 1 to final Boss floor
+    const floor0Ids = run.map[0].map(function (n) { return n.id; });
+    if (!canReachFinalFloor(run.map, nodeById, floor0Ids, lastRowIdx)) return null;
+
+    // 4. Verify currentNodeId & heal any legacy pre-fix Boss softlock (where currentNodeId was saved as Boss)
+    if (run.currentNodeId != null) {
+      if (typeof run.currentNodeId !== 'string' || !nodeById[run.currentNodeId]) return null;
+      const curInfo = nodeById[run.currentNodeId];
+      if (curInfo.rowIdx === lastRowIdx) {
+        // Recover legacy softlocked save where entering Boss wrote currentNodeId=f5_boss before beating it
+        const prevRow = lastRowIdx > 0 ? run.map[lastRowIdx - 1] : null;
+        const parentNode = prevRow && prevRow.find(function (p) { return p.nextIds.includes(run.currentNodeId); });
+        if (!parentNode) return null;
+        run.currentNodeId = parentNode.id;
+        run.floor = parentNode.floor;
+      } else if (!canReachFinalFloor(run.map, nodeById, curInfo.node.nextIds, lastRowIdx)) {
+        return null;
+      }
+    }
+
     run.maxHp = Math.round(clampNum(run.maxHp, 20, 999, 68));
     run.hp = Math.round(clampNum(run.hp, 1, run.maxHp, run.maxHp));
-    run.floor = Math.round(clampNum(run.floor, 0, run.map.length, 0));
+    run.floor = run.currentNodeId && nodeById[run.currentNodeId]
+      ? nodeById[run.currentNodeId].node.floor
+      : 0;
     run.totalFloors = run.map.length;
+    run.activeNodeId = null;
     run.shield = Math.round(clampNum(run.shield, 0, 999, 0));
     run.combo = Math.round(clampNum(run.combo, 0, 999, 0));
     run.maxCombo = Math.round(clampNum(run.maxCombo, 0, 999, 0));
     run.listeningBonus = Math.round(clampNum(run.listeningBonus, 0, 100, 4));
     run.readingBonus = Math.round(clampNum(run.readingBonus, 0, 100, 4));
-    run.visitedIds = Array.isArray(run.visitedIds) ? run.visitedIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    run.visitedIds = Array.isArray(run.visitedIds)
+      ? run.visitedIds.filter(function (x) { return typeof x === 'string' && Boolean(nodeById[x]); })
+      : [];
     run.usedIds = Array.isArray(run.usedIds) ? run.usedIds.filter(function (x) { return typeof x === 'string'; }) : [];
     run.relics = Array.isArray(run.relics) ? run.relics : [];
     run.potions = Array.isArray(run.potions) ? run.potions : [];
     run.deck = Array.isArray(run.deck) ? run.deck : [];
-    run.runStats = Object.assign({
-      listeningCorrect: 0, listeningTotal: 0,
-      readingCorrect: 0, readingTotal: 0,
-      damageDealt: 0, crits: 0, cardsPlayed: 0,
-      roomsCleared: 0, nemesisDefeated: 0, xpGained: 0
-    }, (run.runStats && typeof run.runStats === 'object') ? run.runStats : {});
-    if (run.currentNodeId && !getNodeById(run, run.currentNodeId)) {
-      run.currentNodeId = null;
-      run.floor = 0;
-    }
+    const rs = (run.runStats && typeof run.runStats === 'object') ? run.runStats : {};
+    run.runStats = {
+      listeningCorrect: Math.round(clampNum(rs.listeningCorrect, 0, 100000, 0)),
+      listeningTotal: Math.round(clampNum(rs.listeningTotal, 0, 100000, 0)),
+      readingCorrect: Math.round(clampNum(rs.readingCorrect, 0, 100000, 0)),
+      readingTotal: Math.round(clampNum(rs.readingTotal, 0, 100000, 0)),
+      damageDealt: Math.round(clampNum(rs.damageDealt, 0, 1000000, 0)),
+      crits: Math.round(clampNum(rs.crits, 0, 100000, 0)),
+      cardsPlayed: Math.round(clampNum(rs.cardsPlayed, 0, 100000, 0)),
+      roomsCleared: Math.round(clampNum(rs.roomsCleared, 0, 99, 0)),
+      nemesisDefeated: Math.round(clampNum(rs.nemesisDefeated, 0, 100000, 0)),
+      xpGained: Math.round(clampNum(rs.xpGained, 0, 1000000, 0))
+    };
     return run;
   }
 
@@ -1054,6 +1228,18 @@
     return cur ? cur.nextIds.slice() : [];
   }
 
+  function completeNode(run, node) {
+    if (!run || !node || run.isQuickPractice) return;
+    run.currentNodeId = node.id;
+    run.activeNodeId = null;
+    run.floor = Math.max(Number(run.floor) || 0, Number(node.floor) || 0);
+    if (!Array.isArray(run.visitedIds)) run.visitedIds = [];
+    if (!run.visitedIds.includes(node.id)) run.visitedIds.push(node.id);
+    const meta = loadMeta();
+    if (run.floor > meta.bestFloor) { meta.bestFloor = run.floor; saveMeta(meta); }
+    saveRun(run);
+  }
+
   function hasRelic(run, relicId) { return Boolean(run && Array.isArray(run.relics) && run.relics.includes(relicId)); }
 
   function addRelic(run, relicId) {
@@ -1108,10 +1294,14 @@
   function resolveNemesisItem(nem) {
     if (!nem) return null;
     if (nem.snapshot && typeof nem.snapshot === 'object') {
+      if (!isValidItemSnapshot(nem.mode, nem.snapshot)) return null;
+      let snapSub = Math.round(clampNum(nem.subIndex, 0, 99, 0));
+      if (nem.mode === 'reading_tfng' && Array.isArray(nem.snapshot.claims) && snapSub >= nem.snapshot.claims.length) snapSub = 0;
+      if (nem.mode === 'reading_summary' && Array.isArray(nem.snapshot.tasks) && snapSub >= nem.snapshot.tasks.length) snapSub = 0;
       return Object.assign({}, nem.snapshot, {
         isNemesisRevenge: true,
         nemesisKey: nem.key,
-        initialSubIndex: typeof nem.subIndex === 'number' ? nem.subIndex : 0
+        initialSubIndex: snapSub
       });
     }
     const bank = getBankByMode(nem.mode);
@@ -1189,7 +1379,8 @@
     }
     if (idx < 0) return { wasNemesis: false, sealed: false, remaining: 0 };
 
-    meta.nemesisPool[idx].hitsRemaining -= 1;
+    const curHits = Math.round(clampNum(meta.nemesisPool[idx].hitsRemaining, 1, 5, 3));
+    meta.nemesisPool[idx].hitsRemaining = curHits - 1;
     let sealed = false;
     let remaining = Math.max(0, meta.nemesisPool[idx].hitsRemaining);
     if (meta.nemesisPool[idx].hitsRemaining <= 0) {
@@ -1421,6 +1612,8 @@
     draftRewardCards: draftRewardCards,
     getNodeById: getNodeById,
     getSelectableNodeIds: getSelectableNodeIds,
+    completeNode: completeNode,
+    isValidItemSnapshot: isValidItemSnapshot,
     hasRelic: hasRelic, addRelic: addRelic, getUnownedRelics: getUnownedRelics,
     addPotion: addPotion,
     pickFromBank: pickFromBank,

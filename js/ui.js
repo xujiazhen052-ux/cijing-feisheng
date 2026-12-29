@@ -12,6 +12,7 @@
     view: 'title',
     run: null,
     combat: null,
+    restNode: null,
     lootData: null,
     serverInfo: { server: false, agyInstalled: false, audioCount: 0, bookCount: 0, mistakeBookOk: false },
     libraryBooks: [],
@@ -25,6 +26,7 @@
     handlingPopstate: false,
     suppressPopCount: 0,
     currentRouteKey: '',
+    currentRoute: { key: 'title', view: 'title', hash: '#home' },
     navStack: [],
     lastApiHost: '',
     lastApiProto: '',
@@ -42,7 +44,8 @@
 
   function pushModalHistory(dialogId) {
     if (state.handlingPopstate) return;
-    safeHistory('pushState', { spire: true, modal: dialogId, parentRoute: state.currentRouteKey }, '');
+    const base = state.currentRoute || { key: state.currentRouteKey || 'title', view: state.view || 'title', hash: '#home' };
+    safeHistory('pushState', Object.assign({ spire: true }, base, { modal: dialogId, parentRoute: base.key }), base.hash);
   }
 
   function handleDialogCloseCleanup(dialogId) {
@@ -58,6 +61,7 @@
     if (!routeInfo || !routeInfo.key) return;
     const prevKey = state.currentRouteKey;
     state.currentRouteKey = routeInfo.key;
+    state.currentRoute = Object.assign({}, routeInfo);
     if (!state.handlingPopstate && routeInfo.key !== prevKey) {
       const payload = Object.assign({ spire: true }, routeInfo);
       if (replace || !prevKey) {
@@ -86,7 +90,7 @@
     }
     if (state.view === 'map') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', current: true }] };
     if (state.view === 'combat' || state.view === 'rest' || state.view === 'loot') {
-      const floor = (state.run && state.run.floor) || 1;
+      const floor = (state.combat && state.combat.node && state.combat.node.floor) || (state.view === 'rest' && state.restNode && state.restNode.floor) || (state.run && state.run.floor) || 1;
       const tail = state.view === 'rest' ? '灵泉休整' : (state.view === 'loot' ? '通关' : ((state.combat && Engine.ROOM_META[state.combat.mode]) ? Engine.ROOM_META[state.combat.mode].label : '试炼'));
       return { parentKey: 'map', backLabel: '返回路线图', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '第 ' + floor + ' 关 · ' + tail, current: true }] };
     }
@@ -162,6 +166,10 @@
       return;
     }
     const st = (e && e.state && e.state.spire) ? e.state : null;
+    if (st && st.modal && (!st.parentRoute || st.parentRoute === state.currentRouteKey)) {
+      safeHistory('replaceState', Object.assign({ spire: true }, state.currentRoute), state.currentRoute.hash || '#home');
+      return;
+    }
     if (state.navStack.length > 1) state.navStack.pop();
     const targetKey = (st && st.key) ? st.key : 'title';
     if (targetKey === state.currentRouteKey) return;
@@ -241,7 +249,8 @@
     }
     hud.hidden = false;
     const totalFloors = r.totalFloors || (r.map ? r.map.length : 5) || 5;
-    if ($('hudFloor')) $('hudFloor').textContent = (r.floor || 0) + '/' + totalFloors;
+    const activeFloor = (state.combat && state.combat.node && state.combat.node.floor) || (state.view === 'rest' && state.restNode && state.restNode.floor) || r.floor || 0;
+    if ($('hudFloor')) $('hudFloor').textContent = activeFloor + '/' + totalFloors;
     if ($('hudHp')) $('hudHp').textContent = r.hp + '/' + r.maxHp;
   }
 
@@ -626,7 +635,7 @@
     $: $, state: state, showToast: showToast, updateConsentBanner: updateConsentBanner,
     isAiReady: isAiReady, updateApiStatusDot: updateApiStatusDot, updateRealmHud: updateRealmHud,
     awardCultivation: awardCultivation, updateTopHud: updateTopHud,
-    syncRoute: syncRoute, pushModalHistory: pushModalHistory, updateBackBar: updateBackBar, goBack: goBack,
+    syncRoute: syncRoute, pushModalHistory: pushModalHistory, handlePopState: handlePopState, updateBackBar: updateBackBar, goBack: goBack,
     hydrateInitialRoute: hydrateInitialRoute,
     stopRoundTimer: stopRoundTimer, startRoundTimer: startRoundTimer, getRoundElapsedMs: getRoundElapsedMs,
     renderTimerPillHtml: renderTimerPillHtml, buildEloMetricHtml: buildEloMetricHtml,

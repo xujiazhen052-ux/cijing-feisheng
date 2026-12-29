@@ -183,12 +183,10 @@
     const node = Engine.getNodeById(run, nodeId);
     const selectable = run ? Engine.getSelectableNodeIds(run) : [];
     if (!node || !selectable.includes(node.id)) return;
-    run.currentNodeId = node.id;
-    run.floor = node.floor;
-    if (!run.visitedIds.includes(node.id)) run.visitedIds.push(node.id);
-    const meta = Engine.loadMeta();
-    if (run.floor > meta.bestFloor) { meta.bestFloor = run.floor; Engine.saveMeta(meta); }
-    Engine.saveRun(run);
+    // Track in-progress node without advancing currentNodeId until the node is actually cleared
+    // (prevents mid-combat skip-stage exploit and mid-Boss return softlock)
+    run.activeNodeId = node.id;
+    state.restNode = (node.type === 'rest') ? node : null;
 
     if (node.type === 'rest') renderRestCamp(node);
     else UI.startCombat(node);
@@ -230,10 +228,11 @@
 
   function renderRestCamp(nodeArg) {
     state.view = 'rest';
+    const run = state.run;
+    const restNode = nodeArg || state.restNode || (run && run.activeNodeId ? Engine.getNodeById(run, run.activeNodeId) : null) || (run && run.currentNodeId ? Engine.getNodeById(run, run.currentNodeId) : null);
+    state.restNode = restNode;
     UI.updateTopHud();
     if (UI.syncRoute) UI.syncRoute({ key: 'stage:rest', view: 'stage', hash: '#climb-rest' }, false);
-    const run = state.run;
-    const restNode = nodeArg || (run && run.currentNodeId ? Engine.getNodeById(run, run.currentNodeId) : null);
     const alreadyDone = Boolean(restNode && restNode.resolved);
     const healAmt = Math.round(run.maxHp * 0.5);
 
@@ -262,7 +261,9 @@
       UI.awardCultivation(25, false);
       Sound.SFX.heal();
       UI.showToast('休整完成：气血 +' + healAmt + '，修为 +25');
-      Engine.saveRun(run);
+      if (restNode) Engine.completeNode(run, restNode);
+      else Engine.saveRun(run);
+      state.restNode = null;
       renderMap();
     });
   }

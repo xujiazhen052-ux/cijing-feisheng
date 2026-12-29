@@ -142,13 +142,10 @@
     return Boolean(check.ok && cfg.apiKey && cfg.model);
   }
 
-  async function fetchWithTimeout(url, initOpts, timeoutMs, externalSignal) {
+  async function fetchJsonWithTimeout(url, initOpts, timeoutMs, externalSignal) {
     const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_TIMEOUT_MS;
     const hasAC = typeof AbortController !== 'undefined';
-    if (!hasAC) {
-      return await fetch(url, initOpts);
-    }
-    const controller = new AbortController();
+    const controller = hasAC ? new AbortController() : null;
     let timedOut = false;
     let onExtAbort = null;
     if (externalSignal) {
@@ -157,16 +154,34 @@
         abErr.name = 'AbortError';
         throw abErr;
       }
-      onExtAbort = function () { controller.abort(); };
-      externalSignal.addEventListener('abort', onExtAbort, { once: true });
+      if (controller) {
+        onExtAbort = function () { controller.abort(); };
+        externalSignal.addEventListener('abort', onExtAbort, { once: true });
+      }
     }
-    const timer = setTimeout(function () {
-      timedOut = true;
-      controller.abort();
-    }, ms);
+    let timer = null;
+    const timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        if (controller) {
+          try { controller.abort(); } catch (e) {}
+        }
+        reject(new Error('AI 接口请求超时（超过 ' + Math.round(ms / 1000) + ' 秒），已自动取消。'));
+      }, ms);
+    });
+    const runFetchAndRead = (async function () {
+      const merged = controller ? Object.assign({}, initOpts, { signal: controller.signal }) : initOpts;
+      const res = await fetch(url, merged);
+      // Keep the timeout armed while reading the full response body so stalled streams cannot hang forever
+      const rawText = await res.text();
+      let data = {};
+      if (rawText) {
+        try { data = JSON.parse(rawText); } catch (e) { data = {}; }
+      }
+      return { ok: res.ok, status: res.status, data: data, rawText: rawText };
+    })();
     try {
-      const merged = Object.assign({}, initOpts, { signal: controller.signal });
-      return await fetch(url, merged);
+      return await Promise.race([runFetchAndRead, timeoutPromise]);
     } catch (err) {
       if (timedOut) {
         throw new Error('AI 接口请求超时（超过 ' + Math.round(ms / 1000) + ' 秒），已自动取消。');
@@ -214,7 +229,7 @@
       body.response_format = { type: 'text', mime_type: 'application/json' };
     }
 
-    const res = await fetchWithTimeout(endpoint, {
+    const res = await fetchJsonWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -223,7 +238,7 @@
       body: JSON.stringify(body)
     }, opts && opts.timeoutMs, opts && opts.signal);
 
-    const data = await res.json().catch(function () { return {}; });
+    const data = res.data || {};
     if (!res.ok) {
       const errMsg = (data && data.error && data.error.message) ? data.error.message : ('Gemini HTTP ' + res.status);
       throw new Error(errMsg);
@@ -261,7 +276,7 @@
     const payload = { model: cfg.model, messages: messages, temperature: 0.6 };
     if (jsonMode) payload.response_format = { type: 'json_object' };
 
-    const res = await fetchWithTimeout(endpoint, {
+    const res = await fetchJsonWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -270,7 +285,7 @@
       body: JSON.stringify(payload)
     }, opts && opts.timeoutMs, opts && opts.signal);
 
-    const data = await res.json().catch(function () { return {}; });
+    const data = res.data || {};
     if (!res.ok) {
       const errMsg = (data && data.error && data.error.message) ? data.error.message : ('OpenAI 兼容接口 HTTP ' + res.status);
       throw new Error(errMsg);
@@ -295,12 +310,12 @@
     const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
     if (tok) headers['X-Spire-Token'] = tok;
-    const res = await fetchWithTimeout(origin + '/api/antigravity/chat', {
+    const res = await fetchJsonWithTimeout(origin + '/api/antigravity/chat', {
       method: 'POST',
       headers: headers,
       body: JSON.stringify({ systemPrompt: systemPrompt, prompt: userPrompt, agyModel: cfg.agyModel || '' })
     }, (opts && opts.timeoutMs) || 30000, opts && opts.signal);
-    const data = await res.json().catch(function () { return {}; });
+    const data = res.data || {};
     if (!res.ok) {
       throw new Error((data && data.message) ? data.message : ('本地桥接错误 HTTP ' + res.status));
     }
@@ -337,9 +352,9 @@
       return { server: false, staticWeb: isStaticWebMode(), agyInstalled: false, audioCount: 0, mistakeBookOk: false, ttsReady: false, ttsVoice: '' };
     }
     try {
-      const res = await fetchWithTimeout('/api/health', { method: 'GET' }, 4000);
+      const res = await fetchJsonWithTimeout('/api/health', { method: 'GET' }, 4000);
       if (!res.ok) return { server: false, agyInstalled: false, audioCount: 0, mistakeBookOk: false };
-      const data = await res.json();
+      const data = res.data || {};
       return {
         server: true,
         agyInstalled: Boolean(data.agyInstalled),
@@ -357,9 +372,9 @@
   async function fetchCambridgeLibrary() {
     if (isStaticWebMode() || !isHttpOrigin()) return [];
     try {
-      const res = await fetchWithTimeout('/api/library/books', { method: 'GET' }, 5000);
+      const res = await fetchJsonWithTimeout('/api/library/books', { method: 'GET' }, 5000);
       if (!res.ok) return [];
-      const data = await res.json();
+      const data = res.data || {};
       return Array.isArray(data.books) ? data.books : [];
     } catch (e) { return []; }
   }
@@ -367,9 +382,9 @@
   async function fetchCambridgeAudioList() {
     if (isStaticWebMode() || !isHttpOrigin()) return [];
     try {
-      const res = await fetchWithTimeout('/api/audio/list', { method: 'GET' }, 5000);
+      const res = await fetchJsonWithTimeout('/api/audio/list', { method: 'GET' }, 5000);
       if (!res.ok) return [];
-      const data = await res.json();
+      const data = res.data || {};
       return Array.isArray(data.tracks) ? data.tracks : [];
     } catch (e) { return []; }
   }
@@ -378,12 +393,12 @@
     const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
     if (tok) headers['X-Spire-Token'] = tok;
-    const res = await fetchWithTimeout('/api/mistakes/sync', {
+    const res = await fetchJsonWithTimeout('/api/mistakes/sync', {
       method: 'POST',
       headers: headers,
       body: JSON.stringify({ markdown: markdown })
     }, 8000);
-    const data = await res.json().catch(function () { return {}; });
+    const data = res.data || {};
     if (!res.ok || !data.ok) {
       throw new Error(data.message || '同步失败，请确认通过本地脚本启动游戏。');
     }
@@ -396,6 +411,30 @@
       'Ping test for Synonym Spire.',
       { configOverride: cfgOverride, jsonMode: true, timeoutMs: 12000 }
     );
+  }
+
+  function sanitizeIndexedOptions(rawOptions, rawCorrectIndex, label) {
+    if (!Array.isArray(rawOptions) || rawOptions.length < 2) {
+      throw new Error(label + '缺少有效选项');
+    }
+    if (!Number.isInteger(rawCorrectIndex) || rawCorrectIndex < 0 || rawCorrectIndex >= rawOptions.length) {
+      throw new Error(label + ' correctIndex 越界');
+    }
+    const kept = [];
+    let remappedIndex = -1;
+    for (let i = 0; i < rawOptions.length; i++) {
+      const txt = String(rawOptions[i] == null ? '' : rawOptions[i]).trim();
+      if (!txt) {
+        if (i === rawCorrectIndex) throw new Error(label + '正确选项内容为空');
+        continue;
+      }
+      if (i === rawCorrectIndex) remappedIndex = kept.length;
+      kept.push(txt);
+    }
+    if (kept.length < 2 || remappedIndex < 0) {
+      throw new Error(label + '清洗后有效选项不足或正确索引失效');
+    }
+    return { options: kept, correctIndex: remappedIndex };
   }
 
   function validateGeneratedEncounter(mode, parsed, stamp) {
@@ -418,22 +457,24 @@
       parsed.topic = String(parsed.topic || '听力填空');
       parsed.wordLimit = String(parsed.wordLimit || 'ONE WORD ONLY');
     } else if (mode === 'listening_distractor') {
-      if (!Array.isArray(parsed.lines) || !parsed.lines.length || !Array.isArray(parsed.options) || parsed.options.length < 2) {
-        throw new Error('AI 听力干扰题缺少对话或选项');
+      if (!Array.isArray(parsed.lines) || !parsed.lines.length) {
+        throw new Error('AI 听力干扰题缺少对话');
       }
-      parsed.options = parsed.options.map(function (o) { return String(o || '').trim(); }).filter(Boolean);
-      if (!Number.isInteger(parsed.correctIndex) || parsed.correctIndex < 0 || parsed.correctIndex >= parsed.options.length) {
-        throw new Error('AI 听力干扰题 correctIndex 越界');
-      }
+      parsed.lines = parsed.lines.filter(function (l) { return l && typeof l.text === 'string' && l.text.trim(); }).map(function (l) {
+        return { speaker: String(l.speaker || 'Speaker').trim(), text: l.text.trim(), isTurnSignal: Boolean(l.isTurnSignal) };
+      });
+      if (!parsed.lines.length) throw new Error('AI 听力干扰题对话文本为空');
+      const normDist = sanitizeIndexedOptions(parsed.options, parsed.correctIndex, 'AI 听力干扰题');
+      parsed.options = normDist.options;
+      parsed.correctIndex = normDist.correctIndex;
       if (typeof parsed.question !== 'string' || !parsed.question.trim()) throw new Error('AI 听力干扰题缺少题干');
     } else if (mode === 'reading_heading') {
-      if (typeof parsed.paragraph !== 'string' || !parsed.paragraph.trim() || !Array.isArray(parsed.options) || parsed.options.length < 2) {
-        throw new Error('AI 段落主旨题缺少原文或选项');
+      if (typeof parsed.paragraph !== 'string' || !parsed.paragraph.trim()) {
+        throw new Error('AI 段落主旨题缺少原文');
       }
-      parsed.options = parsed.options.map(function (o) { return String(o || '').trim(); }).filter(Boolean);
-      if (!Number.isInteger(parsed.correctIndex) || parsed.correctIndex < 0 || parsed.correctIndex >= parsed.options.length) {
-        throw new Error('AI 段落主旨题 correctIndex 越界');
-      }
+      const normHead = sanitizeIndexedOptions(parsed.options, parsed.correctIndex, 'AI 段落主旨题');
+      parsed.options = normHead.options;
+      parsed.correctIndex = normHead.correctIndex;
     } else if (mode === 'reading_tfng') {
       if (!Array.isArray(parsed.sentences) || !parsed.sentences.length || !Array.isArray(parsed.claims) || !parsed.claims.length) {
         throw new Error('AI 阅读 T/F/NG 结构不完整');
@@ -461,9 +502,9 @@
         if (!t || typeof t !== 'object') throw new Error('AI 摘要任务项非法');
         t.id = stamp + '_t' + idx;
         if (parsed.subtype === 'para_match') {
-          if (!Array.isArray(t.options) || !Number.isInteger(t.correctIndex) || t.correctIndex < 0 || t.correctIndex >= t.options.length) {
-            throw new Error('AI 段落匹配 correctIndex 越界');
-          }
+          const normPm = sanitizeIndexedOptions(t.options, t.correctIndex, 'AI 段落匹配');
+          t.options = normPm.options;
+          t.correctIndex = normPm.correctIndex;
         } else if (parsed.inputMode === 'wordbank') {
           if (!Array.isArray(t.wordBank) || !t.wordBank.length || !t.displayAnswer) {
             throw new Error('AI 摘要词库或答案缺失');
