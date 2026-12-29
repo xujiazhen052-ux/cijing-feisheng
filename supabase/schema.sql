@@ -144,11 +144,21 @@ BEGIN
     RAISE EXCEPTION 'invalid error_tag';
   END IF;
 
-  -- 3. Register or verify participant ownership token (SHA-256)
+  -- 3. Register or verify participant ownership token (SHA-256) with row/advisory locking against concurrency races
   v_token_hash := encode(sha256(convert_to(v_token, 'UTF8')), 'hex');
   SELECT token_hash, revoked INTO v_existing_hash, v_revoked
   FROM public.spire_participants
-  WHERE participant_id = v_participant_id;
+  WHERE participant_id = v_participant_id
+  FOR UPDATE;
+
+  IF v_existing_hash IS NULL THEN
+    -- Serialize new-participant registration check against concurrent bursts under 200/hr cap
+    PERFORM pg_advisory_xact_lock(hashtext('spire_new_participant_gate'));
+    SELECT token_hash, revoked INTO v_existing_hash, v_revoked
+    FROM public.spire_participants
+    WHERE participant_id = v_participant_id
+    FOR UPDATE;
+  END IF;
 
   IF v_existing_hash IS NULL THEN
     SELECT COUNT(*) INTO v_hourly_users
@@ -162,7 +172,8 @@ BEGIN
     ON CONFLICT (participant_id) DO NOTHING;
     SELECT token_hash, revoked INTO v_existing_hash, v_revoked
     FROM public.spire_participants
-    WHERE participant_id = v_participant_id;
+    WHERE participant_id = v_participant_id
+    FOR UPDATE;
   END IF;
 
   IF v_existing_hash IS DISTINCT FROM v_token_hash THEN
@@ -266,8 +277,14 @@ BEGIN
 END;
 $$;
 
--- 2) 补写 1 秒元认知错因标签（强校验令牌与合法标签枚举）
-REVOKE ALL ON FUNCTION public.spire_tag_error(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+-- 2) 补写 1 秒元认知错因标签（强校验令牌与合法标签枚举；兼容全新库幂等撤销旧函数）
+DO $$
+BEGIN
+  IF to_regprocedure('public.spire_tag_error(text,text,text)') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION public.spire_tag_error(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated';
+  END IF;
+END;
+$$;
 CREATE OR REPLACE FUNCTION public.spire_tag_error_v2(
   p_attempt_id        TEXT,
   p_participant_id    TEXT,
@@ -376,7 +393,7 @@ GRANT EXECUTE ON FUNCTION public.spire_record_attempt(JSONB) TO anon, authentica
 GRANT EXECUTE ON FUNCTION public.spire_tag_error_v2(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.spire_delete_participant_data(TEXT, TEXT) TO anon, authenticated;
 
--- 课题分析快捷视图（仅供管理员查看，开启 security_invoker）
+-- 课题分析快捷视图（仅供管理员查看，开启 security_invoker，严格排除已软删除记录）
 CREATE OR REPLACE VIEW public.v_ab_comparison
 WITH (security_invoker = true) AS
 SELECT
@@ -389,6 +406,7 @@ SELECT
   ROUND(100.0 * AVG(CASE WHEN overtime THEN 1 ELSE 0 END), 1)           AS overtime_pct,
   ROUND(AVG(player_elo_after), 1)                                       AS avg_elo
 FROM public.spire_attempts
+WHERE deleted_at IS NULL
 GROUP BY study_cohort, play_mode
 ORDER BY study_cohort, play_mode;
 
@@ -400,7 +418,8 @@ SELECT
   COUNT(*) AS tag_count,
   ROUND(100.0 * COUNT(*) / NULLIF(SUM(COUNT(*)) OVER (PARTITION BY study_cohort), 0), 1) AS share_pct
 FROM public.spire_attempts
-WHERE error_tag <> ''
+WHERE deleted_at IS NULL
+  AND error_tag <> ''
 GROUP BY study_cohort, error_tag
 ORDER BY study_cohort, tag_count DESC;
 
