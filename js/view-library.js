@@ -9,58 +9,68 @@
   const $ = UI.$;
   const state = UI.state;
 
+  let openingLibrary = false;
+
   async function openLibraryDialog(opts) {
     const o = opts || {};
     const dlg = $('audioDialog');
-    $('audioAiResult').hidden = true;
+    if (!dlg || openingLibrary) return;
+    openingLibrary = true;
+    try {
+      $('audioAiResult').hidden = true;
 
-    if (!state.libraryBooks.length) {
-      state.libraryBooks = await API.fetchCambridgeLibrary();
-    }
+      if (!state.libraryBooks.length) {
+        state.libraryBooks = await API.fetchCambridgeLibrary();
+      }
 
-    const bookSel = $('libraryBookSelect');
-    if (!state.libraryBooks.length) {
-      const isWeb = API.isStaticWebMode && API.isStaticWebMode();
-      const hintText = isWeb
-        ? '公网在线版 · 已完整内置剑19–21精编真题（89套听读关卡 + 1616高频词 + 100%三段式精讲）'
-        : (state.serverInfo.server
-          ? '轻量演示包未附带外部原书 PDF/MP3（战斗内已完整内置剑19–21精编真题与精讲）'
-          : '直接离线预览模式（战斗内已完整内置剑19–21精编真题与三段式精讲解析）');
-      bookSel.innerHTML = '<option value="">' + hintText + '</option>';
-      $('cambridgeTrackSelect').innerHTML = '<option value="">公网/轻量版使用浏览器原生英语朗读，请直接进入「仙途」或「听词筑基」开始练习</option>';
-      $('audioTrackStatus').textContent = isWeb
-        ? '出于版权与国内加载速度考量，公网版不包含原始剑雅扫描 PDF/MP3；所有内置剑 19–21 精选听读题、三段式精讲与 1,616 高频词均已完整上线。'
-        : '如需查阅完整剑4–21原书 PDF 与 267 轨原声，请放置剑雅题库目录后通过本地脚本启动';
-      $('libTabAudio').hidden = false;
-      $('libTabPdf').hidden = true;
-      $('openPdfExternalBtn').hidden = true;
-      if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
-      dlg.showModal();
-      return;
-    }
+      const bookSel = $('libraryBookSelect');
+      if (!state.libraryBooks.length) {
+        const isWeb = API.isStaticWebMode && API.isStaticWebMode();
+        const hintText = isWeb
+          ? '公网在线版 · 已完整内置剑19–21精编真题（89套听读关卡 + 1616高频词 + 100%三段式精讲）'
+          : (state.serverInfo.server
+            ? '轻量演示包未附带外部原书 PDF/MP3（战斗内已完整内置剑19–21精编真题与精讲）'
+            : '直接离线预览模式（战斗内已完整内置剑19–21精编真题与三段式精讲解析）');
+        bookSel.innerHTML = '<option value="">' + hintText + '</option>';
+        $('cambridgeTrackSelect').innerHTML = '<option value="">公网/轻量版使用浏览器原生英语朗读，请直接进入「仙途」或「听词筑基」开始练习</option>';
+        $('audioTrackStatus').textContent = isWeb
+          ? '出于版权与国内加载速度考量，公网版不包含原始剑雅扫描 PDF/MP3；所有内置剑 19–21 精选听读题、三段式精讲与 1,616 高频词均已完整上线。'
+          : '如需查阅完整剑4–21原书 PDF 与 267 轨原声，请放置剑雅题库目录后通过本地脚本启动';
+        $('libTabAudio').hidden = false;
+        $('libTabPdf').hidden = true;
+        $('openPdfExternalBtn').hidden = true;
+        if (!dlg.open) {
+          if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
+          dlg.showModal();
+        }
+        return;
+      }
 
-    bookSel.innerHTML = state.libraryBooks.map(function (b) {
-      const extras = [];
-      if (b.audioCount) extras.push(b.audioCount + '音轨');
-      if (b.testPdfs && b.testPdfs.length) extras.push('原书');
-      if (b.analysisPdfId) extras.push('精讲');
-      return '<option value="' + Engine.escapeHtml(b.book) + '">' + Engine.escapeHtml(b.title + ' · ' + extras.join('/')) + '</option>';
-    }).join('');
+      bookSel.innerHTML = state.libraryBooks.map(function (b) {
+        const extras = [];
+        if (b.audioCount) extras.push(b.audioCount + '音轨');
+        if (b.testPdfs && b.testPdfs.length) extras.push('原书');
+        if (b.analysisPdfId) extras.push('精讲');
+        return '<option value="' + Engine.escapeHtml(b.book) + '">' + Engine.escapeHtml(b.title + ' · ' + extras.join('/')) + '</option>';
+      }).join('');
 
-    if (o.book && state.libraryBooks.some(function (b) { return b.book === Number(o.book); })) {
-      state.libSelectedBook = Number(o.book);
-      state.libSelectedTestPdfId = '';
-    } else if (!state.libraryBooks.some(function (b) { return b.book === state.libSelectedBook; })) {
-      state.libSelectedBook = state.libraryBooks[0].book;
-      state.libSelectedTestPdfId = '';
-    }
-    bookSel.value = String(state.libSelectedBook);
+      if (o.book && state.libraryBooks.some(function (b) { return b.book === Number(o.book); })) {
+        state.libSelectedBook = Number(o.book);
+        state.libSelectedTestPdfId = '';
+      } else if (!state.libraryBooks.some(function (b) { return b.book === state.libSelectedBook; })) {
+        state.libSelectedBook = state.libraryBooks[0].book;
+        state.libSelectedTestPdfId = '';
+      }
+      bookSel.value = String(state.libSelectedBook);
 
-    if (o.tab) state.libTab = o.tab;
-    renderLibraryView();
-    if (!dlg.open) {
-      if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
-      dlg.showModal();
+      if (o.tab) state.libTab = o.tab;
+      renderLibraryView();
+      if (!dlg.open) {
+        if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
+        dlg.showModal();
+      }
+    } finally {
+      openingLibrary = false;
     }
   }
 

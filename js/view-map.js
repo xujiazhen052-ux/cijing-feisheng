@@ -263,11 +263,15 @@
       claimed = true;
       if (restNode) restNode.resolved = true;
       run.hp = Math.min(run.maxHp, run.hp + healAmt);
-      UI.awardCultivation(25, false);
-      Sound.SFX.heal();
-      UI.showToast('休整完成：气血 +' + healAmt + '，修为 +25');
-      if (restNode) Engine.completeNode(run, restNode);
-      else Engine.saveRun(run);
+      const saveRes = restNode ? Engine.completeNode(run, restNode) : Engine.saveRun(run);
+      if (saveRes && saveRes.ok) {
+        UI.awardCultivation(25, false);
+        Sound.SFX.heal();
+        UI.showToast('休整完成：气血 +' + healAmt + '，修为 +25');
+      } else {
+        Sound.SFX.heal();
+        UI.showToast('本地存储写入失败：本次气血已恢复，但未重复发放修为（旧存档已清理防回档）');
+      }
       state.restNode = null;
       renderMap();
     });

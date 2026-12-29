@@ -255,7 +255,7 @@
       base.itemRatings = cleanRatings;
     }
     base.attemptLog = Array.isArray(parsed.attemptLog)
-      ? parsed.attemptLog.filter(function (x) { return x && typeof x === 'object' && typeof x.mode === 'string'; }).slice(-300)
+      ? parsed.attemptLog.filter(function (x) { return x && typeof x === 'object' && typeof x.mode === 'string'; }).slice(0, 400)
       : [];
     base.recentItemIds = Array.isArray(parsed.recentItemIds)
       ? parsed.recentItemIds.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 40)
@@ -323,14 +323,14 @@
       localStorage.setItem(META_KEY, JSON.stringify(meta));
       return { ok: true };
     } catch (e) {
-      // Auto-compact verbose attemptLog on QuotaExceededError and retry once
+      // Auto-compact verbose attemptLog on QuotaExceededError (newest-first, keep latest 100) and retry once
       try {
         const compacted = Object.assign({}, meta);
         if (Array.isArray(compacted.attemptLog) && compacted.attemptLog.length > 100) {
-          compacted.attemptLog = compacted.attemptLog.slice(-100);
+          compacted.attemptLog = compacted.attemptLog.slice(0, 100);
         }
         localStorage.setItem(META_KEY, JSON.stringify(compacted));
-        notifyStorageError('存储空间接近上限，已自动精简较早的明细日志（修为、Elo 与错题本不受影响）。');
+        notifyStorageError('存储空间接近上限，已自动精简较早的明细日志（保留最新 100 条，修为、Elo 与错题本不受影响）。');
         return { ok: true, compacted: true };
       } catch (e2) {
         notifyStorageError('浏览器本地存储写入失败（可能空间不足或处于隐私模式），建议先导出学习记录备份。');
@@ -490,15 +490,48 @@
     }
   }
 
-  function saveRun(run) {
+  function evictSavedRun() {
     try {
-      if (run && run.isQuickPractice) return { ok: true };
-      if (!run) localStorage.removeItem(RUN_KEY);
-      else localStorage.setItem(RUN_KEY, JSON.stringify(run));
+      localStorage.removeItem(RUN_KEY);
+      return true;
+    } catch (e) {
+      try {
+        localStorage.setItem(RUN_KEY, '{"status":"ended"}');
+        return true;
+      } catch (e2) {
+        return false;
+      }
+    }
+  }
+
+  function saveRun(run) {
+    if (run && run.isQuickPractice) return { ok: true };
+    if (!run) {
+      const cleared = evictSavedRun();
+      if (!cleared) notifyStorageError('清理已结束的闯关存档失败，请检查浏览器存储权限。');
+      return cleared ? { ok: true } : { ok: false, error: 'run_clear_failed' };
+    }
+    const serialized = JSON.stringify(run);
+    try {
+      localStorage.setItem(RUN_KEY, serialized);
       return { ok: true };
     } catch (e) {
-      notifyStorageError('闯关存档保存失败（浏览器本地存储不可用或空间已满）。');
-      return { ok: false, error: (e && e.message) || 'run_save_failed' };
+      // Free space by compacting older attemptLog entries and retry once
+      try {
+        const meta = loadMeta();
+        if (Array.isArray(meta.attemptLog) && meta.attemptLog.length > 60) {
+          meta.attemptLog = meta.attemptLog.slice(0, 60);
+          localStorage.setItem(META_KEY, JSON.stringify(meta));
+        }
+        localStorage.setItem(RUN_KEY, serialized);
+        notifyStorageError('存储空间紧张，已精简较早明细日志以保存闯关进度。');
+        return { ok: true, compacted: true };
+      } catch (e2) {
+        // Evict stale saved run so reloading can never resurrect an ended run or replay unclaimed rewards
+        const evicted = evictSavedRun();
+        notifyStorageError('闯关存档写入失败（空间不足），已自动清除旧存档以防回档异常，建议先导出数据备份。');
+        return { ok: false, evictedStaleRun: evicted, error: (e2 && e2.message) || 'run_save_failed' };
+      }
     }
   }
 
@@ -1272,7 +1305,7 @@
   }
 
   function completeNode(run, node) {
-    if (!run || !node || run.isQuickPractice) return;
+    if (!run || !node || run.isQuickPractice) return { ok: true };
     node.resolved = true;
     delete node.enemyState;
     run.currentNodeId = node.id;
@@ -1283,7 +1316,7 @@
     if (!run.visitedIds.includes(node.id)) run.visitedIds.push(node.id);
     const meta = loadMeta();
     if (run.floor > meta.bestFloor) { meta.bestFloor = run.floor; saveMeta(meta); }
-    saveRun(run);
+    return saveRun(run);
   }
 
   function hasRelic(run, relicId) { return Boolean(run && Array.isArray(run.relics) && run.relics.includes(relicId)); }

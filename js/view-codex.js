@@ -14,8 +14,11 @@
       state.codexTab = initialTab;
     }
     renderCodexContent();
-    if (UI.pushModalHistory) UI.pushModalHistory('codexDialog');
-    $('codexDialog').showModal();
+    const dlg = $('codexDialog');
+    if (dlg && !dlg.open) {
+      if (UI.pushModalHistory) UI.pushModalHistory('codexDialog');
+      dlg.showModal();
+    }
   }
 
   function renderCodexContent() {
@@ -168,14 +171,14 @@
       }
       if ($('deleteCloudDataBtn') && global.SpireTelemetry) {
         $('deleteCloudDataBtn').addEventListener('click', async function () {
-          if (!window.confirm('确认立即删除你本浏览器编号（' + global.SpireTelemetry.loadParticipant().id + '）在云端数据库中的全部记录并关闭上报吗？本地记录不受影响。')) return;
+          if (!window.confirm('确认软删除你本浏览器编号（' + global.SpireTelemetry.loadParticipant().id + '）的云端记录吗？将抹除代号与明细字段、标记删除（不再纳入任何统计视图）并吊销该编号，本地记录不受影响。')) return;
           const btn = $('deleteCloudDataBtn');
           btn.disabled = true;
           btn.textContent = '删除中…';
           try {
             const res = await global.SpireTelemetry.deleteMyCloudData();
             if (UI.updateConsentBanner) UI.updateConsentBanner();
-            UI.showToast('已删除云端 ' + (res.deleted || 0) + ' 条记录，并关闭云端上报');
+            UI.showToast('已抹除并停用云端 ' + (res.deleted || 0) + ' 条记录（移出统计视图并吊销编号），已关闭上报');
             renderCodexContent();
           } catch (err) {
             UI.showToast(err && err.message ? err.message : '云端删除失败，请检查网络');

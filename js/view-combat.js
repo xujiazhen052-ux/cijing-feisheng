@@ -587,10 +587,10 @@
     Sound.SFX.victory();
 
     run.runStats.roomsCleared += 1;
-    if (c.node && Engine.completeNode) Engine.completeNode(run, c.node);
+    const nodeSave = (c.node && Engine.completeNode) ? Engine.completeNode(run, c.node) : { ok: true };
 
-    const clearXp = c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26);
-    const cultRes = UI.awardCultivation(clearXp, false);
+    const clearXp = (nodeSave && nodeSave.ok) ? (c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26)) : 0;
+    const cultRes = clearXp > 0 ? UI.awardCultivation(clearXp, false) : { brokeThrough: false, realm: Engine.getRealmInfo(Engine.loadMeta().cultivationXp).realm };
 
     if (c.enemy.isBoss) { finishRun(true); return; }
 
@@ -604,7 +604,8 @@
       brokeThrough: cultRes.brokeThrough ? cultRes.realm.name : ''
     };
     state.view = 'loot';
-    Engine.saveRun(run);
+    const postSave = Engine.saveRun(run);
+    if (!postSave || !postSave.ok) UI.showToast('通关进度未能写入本地存储（旧存档已清理以防回档异常）');
     UI.updateTopHud();
     UI.renderLoot();
   }
@@ -623,8 +624,11 @@
 
     const meta = Engine.loadMeta();
     if (isVictory) meta.victories += 1;
-    Engine.saveMeta(meta);
-    Engine.saveRun(null);
+    const metaSave = Engine.saveMeta(meta);
+    const clearSave = Engine.saveRun(null);
+    if ((metaSave && !metaSave.ok) || (clearSave && !clearSave.ok)) {
+      UI.showToast('本局结算写入本地存储失败，建议导出 JSON/CSV 备份');
+    }
 
     state.view = 'end';
     UI.updateTopHud();

@@ -507,8 +507,7 @@
     state.lastApiHost = API.validateBaseUrl(cfg.baseUrl, activeProto).host || '';
     syncProtocolFields(activeProto, false);
     refreshApiUrlWarning();
-    pushModalHistory('apiDialog');
-    dlg.showModal();
+    if (dlg && !dlg.open) { pushModalHistory('apiDialog'); dlg.showModal(); }
   }
 
   function syncProtocolFields(proto, isUserSwitch) {
