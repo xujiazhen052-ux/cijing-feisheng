@@ -76,6 +76,16 @@
 
   <main id="stage" class="stage" aria-live="polite"></main>
 
+  <div class="consent-banner" id="telemetryConsentBanner" role="region" aria-label="学习数据统计授权提示" hidden>
+    <div class="consent-banner-text">
+      <strong>课题匿名统计提示：</strong>经你同意后，仅上传随机编号、题型、对错、耗时与能力分用于教学研究（绝不上传作答原文或 API Key），随时可在「错题与报告」关闭或删除。
+    </div>
+    <div class="consent-banner-actions">
+      <button type="button" class="primary-btn consent-btn" id="consentAcceptBtn">同意匿名统计</button>
+      <button type="button" class="ghost-btn consent-btn" id="consentDeclineBtn">仅本地使用</button>
+    </div>
+  </div>
+
   <div class="toast-host" id="toastHost" aria-live="assertive"></div>
 
   <!-- API Settings Dialog (Optional) -->
@@ -113,14 +123,19 @@
           <div class="field-group">
             <label class="field-label" for="apiKeyInput">API Key</label>
             <div class="input-row">
-              <input type="password" id="apiKeyInput" class="text-input" placeholder="粘贴你的 API Key（仅保存在本地浏览器）" autocomplete="off">
+              <input type="password" id="apiKeyInput" class="text-input" placeholder="粘贴你的 API Key（绝不上传至本网站服务器）" autocomplete="off">
               <button type="button" class="ghost-btn" id="toggleKeyVisBtn">显示</button>
+              <button type="button" class="ghost-btn" id="clearApiKeyBtn" title="立即从浏览器清除已保存的 API Key">清除</button>
             </div>
+            <label class="switch-row" style="margin-top:8px;">
+              <input type="checkbox" id="apiSessionOnlyCheck" checked>
+              <span>仅当前标签页记住 Key（推荐：关闭页面自动清除，不写入持久存储）</span>
+            </label>
           </div>
 
           <div class="field-grid-2">
             <div class="field-group">
-              <label class="field-label" for="apiBaseUrlInput">接口地址 (Base URL)</label>
+              <label class="field-label" for="apiBaseUrlInput">接口地址 (Base URL，仅支持 HTTPS)</label>
               <input type="url" id="apiBaseUrlInput" class="text-input" placeholder="https://generativelanguage.googleapis.com">
             </div>
 
@@ -130,6 +145,8 @@
               <datalist id="geminiModelPresets"></datalist>
             </div>
           </div>
+
+          <div class="api-url-warn" id="apiUrlWarn" hidden></div>
         </div>
 
         <div id="agyBridgeFields" hidden>
