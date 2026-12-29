@@ -2705,6 +2705,84 @@ code {
   flex-shrink: 0;
 }
 
+/* ==================== Telemetry Privacy Consent Banner & API URL Warning ==================== */
+.consent-banner {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(20, 143, 119, 0.34);
+  box-shadow: 0 14px 36px rgba(15, 62, 54, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.consent-banner-text {
+  flex: 1 1 320px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.consent-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.consent-btn {
+  padding: 7px 14px;
+  font-size: 0.84rem;
+}
+
+.telemetry-privacy-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(20, 143, 119, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.danger-btn {
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.3);
+}
+
+.danger-btn:hover {
+  background: rgba(180, 35, 24, 0.08);
+  border-color: #b42318;
+}
+
+.api-url-warn {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  background: rgba(217, 130, 24, 0.1);
+  border: 1px solid rgba(217, 130, 24, 0.36);
+  color: #8a4b00;
+}
+
+.api-url-warn.bad {
+  background: rgba(180, 35, 24, 0.09);
+  border-color: rgba(180, 35, 24, 0.34);
+  color: #9e1c14;
+}
+
 /* ==================== Responsive ==================== */
 @media (max-width: 1020px) {
   .subnav-back-bar { position: static; }
