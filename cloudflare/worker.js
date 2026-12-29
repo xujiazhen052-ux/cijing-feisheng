@@ -136,7 +136,7 @@ function clampTimestampIso(rawTs) {
   return new Date(parsed).toISOString();
 }
 
-async function verifyOrRegisterParticipant(env, participantId, token, allowRegister) {
+async function verifyOrRegisterParticipant(env, participantId, token, allowRegister, allowRevoked) {
   if (!/^S-[23456789A-HJ-NP-Z]{4,12}$/.test(participantId)) {
     return { ok: false, status: 400, error: 'Invalid participant_id format' };
   }
@@ -170,7 +170,7 @@ async function verifyOrRegisterParticipant(env, participantId, token, allowRegis
   if (!row || !timingSafeEqual(row.token_hash, tokenHash)) {
     return { ok: false, status: 403, error: 'Participant ownership mismatch' };
   }
-  if (Number(row.revoked) === 1) {
+  if (Number(row.revoked) === 1 && !allowRevoked) {
     return { ok: false, status: 403, error: 'Participant data was erased' };
   }
   return { ok: true, tokenHash: tokenHash };
@@ -245,19 +245,25 @@ async function handleAttempt(request, env) {
     ? clampInt(body.sub_elo_after, 850, 1950, 1200)
     : null;
 
-  await env.DB.prepare(`
+  const insertRes = await env.DB.prepare(`
     INSERT INTO spire_attempts (
       attempt_id, study_cohort, participant_id, participant_alias, assigned_group,
       ts, run_id, floor, play_mode, mode, skill, item_id, source_tag,
       correct, time_ms, target_sec, overtime, overtime_shield, used_hint,
       error_tag, player_elo_before, player_elo_after, sub_elo_after, item_elo_after,
       updated_at
-    ) VALUES (
+    ) SELECT
       ?1, ?2, ?3, ?4, ?5,
       ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
       ?14, ?15, ?16, ?17, ?18, ?19,
       ?20, ?21, ?22, ?23, ?24,
       datetime('now')
+    WHERE EXISTS (
+      -- Re-check ownership/revocation atomically with the insert: if erasure
+      -- committed after verifyOrRegisterParticipant, this writes nothing
+      -- instead of resurrecting rows under the erased ID.
+      SELECT 1 FROM spire_participants
+      WHERE participant_id = ?25 AND token_hash = ?26 AND revoked = 0
     )
     ON CONFLICT(attempt_id) DO UPDATE SET
       participant_alias = excluded.participant_alias,
@@ -289,8 +295,13 @@ async function handleAttempt(request, env) {
     eloBefore,
     eloAfter,
     subElo,
-    clampInt(body.item_elo_after, 850, 1950, 1200)
+    clampInt(body.item_elo_after, 850, 1950, 1200),
+    participantId,
+    auth.tokenHash
   ).run();
+  if (!insertRes || !insertRes.meta || Number(insertRes.meta.changes) === 0) {
+    return jsonRes({ error: 'Participant data was erased' }, 403, request, env);
+  }
 
   return jsonRes({ ok: true }, 200, request, env);
 }
@@ -319,7 +330,11 @@ async function handleErrorTag(request, env) {
     UPDATE spire_attempts
     SET error_tag = ?1, updated_at = datetime('now')
     WHERE attempt_id = ?2 AND participant_id = ?3 AND deleted_at IS NULL
-  `).bind(errorTag, attemptId, participantId).run();
+      AND EXISTS (
+        SELECT 1 FROM spire_participants
+        WHERE participant_id = ?3 AND token_hash = ?4 AND revoked = 0
+      )
+  `).bind(errorTag, attemptId, participantId, auth.tokenHash).run();
 
   return jsonRes({ ok: true }, 200, request, env);
 }
@@ -333,29 +348,37 @@ async function handleDeleteParticipant(request, env) {
   }
   const participantId = clampStr(body.participant_id, 32);
   const participantToken = clampStr(body.participant_token, 128);
-  const auth = await verifyOrRegisterParticipant(env, participantId, participantToken, false);
+  // allowRevoked: erasure is idempotent (parity with Supabase returning 0).
+  // A repeat delete with the correct token succeeds with deleted=0 instead
+  // of 403, so a lost first response cannot wedge the client's ID rotation.
+  const auth = await verifyOrRegisterParticipant(env, participantId, participantToken, false, true);
   if (!auth.ok) {
     if (auth.notFound) return jsonRes({ ok: true, deleted: 0 }, 200, request, env);
     return jsonRes({ error: auth.error }, auth.status, request, env);
   }
 
-  const upd = await env.DB.prepare(`
-    UPDATE spire_attempts
-    SET deleted_at = datetime('now'),
-        participant_alias = '',
-        run_id = '',
-        item_id = '',
-        source_tag = '',
-        error_tag = '',
-        updated_at = datetime('now')
-    WHERE participant_id = ?1 AND deleted_at IS NULL
-  `).bind(participantId).run();
+  // Scrub + revoke in one D1 batch (single transaction): no window where rows
+  // are scrubbed but the ID is still writable, or vice versa. Combined with
+  // the conditional writes in attempt/error-tag, an upload racing this delete
+  // either lands first (and is scrubbed here) or writes nothing afterwards.
+  const batchRes = await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE spire_attempts
+      SET deleted_at = datetime('now'),
+          participant_alias = '',
+          run_id = '',
+          item_id = '',
+          source_tag = '',
+          error_tag = '',
+          updated_at = datetime('now')
+      WHERE participant_id = ?1 AND deleted_at IS NULL
+    `).bind(participantId),
+    env.DB.prepare(
+      'UPDATE spire_participants SET revoked = 1 WHERE participant_id = ?1'
+    ).bind(participantId)
+  ]);
 
-  await env.DB.prepare(
-    'UPDATE spire_participants SET revoked = 1 WHERE participant_id = ?1'
-  ).bind(participantId).run();
-
-  const deleted = Number(upd && upd.meta && upd.meta.changes) || 0;
+  const deleted = Number(batchRes && batchRes[0] && batchRes[0].meta && batchRes[0].meta.changes) || 0;
   return jsonRes({ ok: true, deleted: deleted }, 200, request, env);
 }
 
