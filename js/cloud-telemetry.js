@@ -7,6 +7,8 @@
   const SYNCED_COUNT_KEY = 'synonym_spire_synced_count_v1';
 
   let flushPromise = null;
+  let deletePromise = null;
+  let erasing = false; // true while deleteMyCloudData runs: blocks enqueue/flush so no old-ID upload can land after erasure
 
   function getCfg() {
     const root = global.SPIRE_CONFIG || {};
@@ -54,7 +56,7 @@
   }
 
   function isCloudEnabled() {
-    return isCloudConfigured() && getConsent() === 'granted';
+    return !erasing && isCloudConfigured() && getConsent() === 'granted';
   }
 
   function randomParticipantId() {
@@ -337,7 +339,17 @@
     return active;
   }
 
-  async function deleteMyCloudData() {
+  function deleteMyCloudData() {
+    if (deletePromise) return deletePromise; // de-dupe concurrent clicks: one erasure at a time
+    deletePromise = performDeleteMyCloudData();
+    deletePromise.then(
+      function () { deletePromise = null; },
+      function () { deletePromise = null; }
+    );
+    return deletePromise;
+  }
+
+  async function performDeleteMyCloudData() {
     if (!isCloudConfigured()) {
       saveQueue([]);
       setSyncedCount(0);
@@ -346,6 +358,21 @@
     const cfg = getCfg();
     const p = loadParticipant();
     let deleted = 0;
+    // Freeze reporting BEFORE erasing: erasing makes isCloudEnabled() false, so
+    // recordAttemptEvent/recordErrorTagEvent/enqueue/flushQueue all stop, and an
+    // in-flight flush loop breaks after its current request. Clearing the queue
+    // discards not-yet-sent records for the old ID (they are part of what the
+    // user asked to erase, so they must not be uploaded after deletion).
+    erasing = true;
+    saveQueue([]);
+    try {
+      // Let any in-flight upload land first; the delete request below then
+      // scrubs it server-side. Without this wait it could arrive after the
+      // delete and resurrect rows under the old ID.
+      if (flushPromise) {
+        try { await flushPromise; } catch (e) {}
+        saveQueue([]);
+      }
     if (cfg.provider === 'supabase') {
       const base = String(cfg.supabaseUrl || '').replace(/\/+$/, '');
       const res = await fetch(base + '/rest/v1/rpc/spire_delete_participant_data', {
@@ -374,7 +401,14 @@
       const data = await res.json().catch(function () { return {}; });
       deleted = Number(data && data.deleted) || 0;
     }
-  // Rotate local anonymous ID after erasure so if user opts back in later they get a fresh non-revoked identity
+    } catch (err) {
+      // Erasure failed: identity and consent are untouched, erasing is cleared
+      // in finally, so reporting resumes and the user can retry the delete.
+      throw err;
+    } finally {
+      erasing = false;
+    }
+    // Rotate local anonymous ID after erasure so if user opts back in later they get a fresh non-revoked identity
     saveParticipant({
       id: randomParticipantId(),
       token: randomOwnerToken(),
