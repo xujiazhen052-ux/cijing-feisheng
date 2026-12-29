@@ -92,14 +92,44 @@
     loadNextRoundItem(false);
   }
 
+  function saveEnemySnapshot(run, node, enemy) {
+    if (!run || run.isQuickPractice || !node || !enemy) return;
+    node.enemyState = {
+      id: enemy.id,
+      name: enemy.name,
+      subtitle: enemy.subtitle || '',
+      portrait: enemy.portrait || '',
+      icon: enemy.icon || 'rune',
+      isBoss: Boolean(enemy.isBoss),
+      isElite: Boolean(enemy.isElite),
+      combatMode: enemy.combatMode,
+      phases: Array.isArray(enemy.phases) ? enemy.phases.slice() : undefined,
+      phaseIndex: Number(enemy.phaseIndex) || 0,
+      maxHp: enemy.maxHp,
+      hp: enemy.hp,
+      shield: enemy.shield || 0,
+      atk: enemy.atk,
+      tribulationScale: enemy.tribulationScale || 1,
+      vulnerable: 0,
+      pattern: Array.isArray(enemy.pattern) ? enemy.pattern.slice() : ['attack', 'attack', 'heavy'],
+      badge: enemy.badge || ''
+    };
+  }
+
   function startCombat(node) {
     cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     const run = state.run;
+    if (!run || run.hp <= 0 || run.pendingDefeat) { finishRun(false); return; }
     Engine.advanceReviewSeq();
-    const enemy = Engine.buildEnemyForNode(run, node);
+    // Resume persisted enemy HP/phase if returning to an in-progress node (prevents retreat-reset XP farming)
+    const resumed = Boolean(node && node.enemyState && Number.isFinite(node.enemyState.hp) && node.enemyState.hp > 0);
+    const enemy = resumed ? Object.assign({}, node.enemyState) : Engine.buildEnemyForNode(run, node);
+    run.lockedNodeId = node.id;
     run.shield = 0;
-    const activeMode = enemy.isBoss ? enemy.phases[0] : enemy.combatMode;
+    const activeMode = enemy.isBoss
+      ? ((enemy.phases && enemy.phases[enemy.phaseIndex || 0]) || enemy.phases[0])
+      : enemy.combatMode;
 
     state.view = 'combat';
     state.combat = {
@@ -138,6 +168,7 @@
       aiDiagnosing: false
     };
 
+    saveEnemySnapshot(run, node, enemy);
     Engine.saveRun(run);
     UI.updateTopHud();
     if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
@@ -461,12 +492,19 @@
     if (opts.isCrit) Sound.SFX.crit(); else Sound.SFX.hit(run.combo);
     Arena.triggerPlayerStrike(dmg, opts.isCrit, isListening ? 'sonic' : 'slash');
 
-    UI.awardCultivation(xpGain, true);
+    // Enforce per-node battle XP budget so retreating/re-entering can never farm infinite XP
+    const maxNodeXp = c.enemy.isBoss ? 90 : (c.enemy.isElite ? 60 : 40);
+    const prevNodeXp = (c.node && Number(c.node.battleXpEarned)) || 0;
+    const allowedXp = Math.max(0, Math.min(xpGain, maxNodeXp - prevNodeXp));
+    if (c.node) c.node.battleXpEarned = prevNodeXp + allowedXp;
+    if (allowedXp > 0) UI.awardCultivation(allowedXp, true);
+
+    saveEnemySnapshot(run, c.node, c.enemy);
     Engine.saveRun(run);
     UI.updateTopHud();
     syncArena();
 
-    return { dmg: dmg, xpGain: xpGain, extraNote: ' · +' + xpGain + ' 修为' };
+    return { dmg: dmg, xpGain: allowedXp, extraNote: allowedXp > 0 ? (' · +' + allowedXp + ' 修为') : '' };
   }
 
   function applyEnemyCounter(multiplier) {
@@ -491,7 +529,14 @@
 
     Sound.SFX.hurt();
     Arena.triggerEnemyStrike(hpLoss, blocked);
-    Engine.saveRun(run);
+    saveEnemySnapshot(run, c.node, c.enemy);
+    if (run.hp <= 0) {
+      // Immediately clear saved climb run on 0 HP so browser reload or retreating cannot resurrect at 1 HP
+      run.pendingDefeat = true;
+      Engine.saveRun(null);
+    } else {
+      Engine.saveRun(run);
+    }
     UI.updateTopHud();
     syncArena();
     return { rawAtk: rawAtk, blocked: blocked, hpLoss: hpLoss, halfNote: '' };
@@ -597,8 +642,9 @@
       ? '<section class="encounter-desk"><h2>AI 正在生成新题…</h2><p class="muted-note">请稍候片刻，超过 20 秒将自动切回内置精编题库，也可随时手动取消。</p><div style="margin-top:12px;"><button type="button" class="ghost-btn" id="cancelAiLoadBtn">取消等待，改用内置题库</button></div></section>'
       : renderEncounterDesk();
 
+    const aiBlocked = c.loadingAi || c.turnResolved || (!c.isQuickPractice && (c.enemy.hp <= 0 || run.hp <= 0 || run.pendingDefeat));
     const aiBtnHtml = (c.mode !== 'listening_map' && UI.isAiReady())
-      ? '<button type="button" class="ghost-btn" id="forgeAiQuestionBtn"' + (c.loadingAi ? ' disabled' : '') + '>AI 换新题</button>'
+      ? '<button type="button" class="ghost-btn" id="forgeAiQuestionBtn"' + (aiBlocked ? ' disabled' : '') + '>AI 换新题</button>'
       : '';
 
     if (c.isQuickPractice) {
@@ -992,6 +1038,11 @@
     }
     if ($('forgeAiQuestionBtn')) {
       $('forgeAiQuestionBtn').addEventListener('click', function () {
+        if (c.loadingAi || c.turnResolved) return;
+        if (!c.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat || c.enemy.hp <= 0)) {
+          handleCombatAdvance();
+          return;
+        }
         Sound.stopSpeech();
         loadNextRoundItem(true);
       });
@@ -1417,6 +1468,8 @@
   UI.cancelPendingAi = cancelPendingAi;
   UI.startCombat = startCombat;
   UI.startQuickPracticeView = startQuickPracticeView;
+  UI.handleCombatVictory = handleCombatVictory;
+  UI.finishRun = finishRun;
   UI.syncArena = syncArena;
   UI.renderCombatBody = renderCombatBody;
   UI.syncAudioButtons = syncAudioButtons;

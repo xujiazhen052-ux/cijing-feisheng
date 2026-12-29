@@ -416,13 +416,42 @@
       }
     }
 
+    const rawHp = Number(run.hp);
+    if (!Number.isFinite(rawHp) || rawHp <= 0 || run.pendingDefeat) return null; // Defeated run cannot resurrect on reload
     run.maxHp = Math.round(clampNum(run.maxHp, 20, 999, 68));
-    run.hp = Math.round(clampNum(run.hp, 1, run.maxHp, run.maxHp));
+    run.hp = Math.round(clampNum(rawHp, 1, run.maxHp, 1));
     run.floor = run.currentNodeId && nodeById[run.currentNodeId]
       ? nodeById[run.currentNodeId].node.floor
       : 0;
     run.totalFloors = run.map.length;
     run.activeNodeId = null;
+    if (run.lockedNodeId != null) {
+      const validNext = run.currentNodeId ? nodeById[run.currentNodeId].node.nextIds : floor0Ids;
+      if (typeof run.lockedNodeId !== 'string' || !nodeById[run.lockedNodeId] || !validNext.includes(run.lockedNodeId) || nodeById[run.lockedNodeId].node.resolved) {
+        run.lockedNodeId = null;
+      }
+    } else {
+      run.lockedNodeId = null;
+    }
+    // Sanitize persisted mid-combat enemyState on nodes
+    Object.keys(nodeById).forEach(function (nid) {
+      const nd = nodeById[nid].node;
+      if (nd.enemyState && typeof nd.enemyState === 'object') {
+        const emax = Math.round(clampNum(nd.enemyState.maxHp, 10, 999, 46));
+        const ehp = Math.round(clampNum(nd.enemyState.hp, 0, emax, emax));
+        if (ehp <= 0) {
+          // Enemy was already defeated before reload; clamp to 1 HP with battle XP already capped so player finishes cleanly without re-farming
+          nd.enemyState.maxHp = emax;
+          nd.enemyState.hp = 1;
+          nd.battleXpEarned = 999;
+        } else {
+          nd.enemyState.maxHp = emax;
+          nd.enemyState.hp = ehp;
+          nd.enemyState.shield = Math.round(clampNum(nd.enemyState.shield, 0, 200, 0));
+        }
+      }
+      if (nd.battleXpEarned != null) nd.battleXpEarned = Math.round(clampNum(nd.battleXpEarned, 0, 999, 0));
+    });
     run.shield = Math.round(clampNum(run.shield, 0, 999, 0));
     run.combo = Math.round(clampNum(run.combo, 0, 999, 0));
     run.maxCombo = Math.round(clampNum(run.maxCombo, 0, 999, 0));
@@ -915,10 +944,18 @@
     };
   }
 
-  function escapeMdCell(val) {
+  function escapeMdHtml(val) {
     return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function escapeMdCell(val) {
+    return escapeMdHtml(val)
       .replace(/\\/g, '\\\\')
       .replace(/\|/g, '\\|')
+      .replace(/`/g, '\\`')
       .replace(/\r?\n/g, ' ')
       .trim();
   }
@@ -947,14 +984,14 @@
       lines.push('| ' + escapeMdCell(c.label) + ' | ' + c.count + ' | ' + (c.count ? (c.accuracy + '%') : '-') + ' | ' + (c.count ? (c.avgSec + 's') : '-') + ' | ' + (c.count ? (c.overtimeRate + '%') : '-') + ' |');
     });
     lines.push('', '## 三、元认知错因归因与靶向处方');
-    lines.push('> ' + String(s.errorReport.summaryText || '').replace(/\r?\n/g, ' '), '');
+    lines.push('> ' + escapeMdHtml(s.errorReport.summaryText || '').replace(/\r?\n/g, ' '), '');
     if (s.errorReport.ranking.length) {
       lines.push('| 错因标签 | 次数 | 占比 | 靶向改进建议 |', '| :--- | :---: | :---: | :--- |');
       s.errorReport.ranking.forEach(function (rk) {
         lines.push('| ' + escapeMdCell(rk.label) + ' | ' + rk.count + ' | ' + rk.sharePct + '% | ' + escapeMdCell(rk.advice) + ' |');
       });
     }
-    lines.push('', '> 智能综合诊断：' + String(s.diagnosis || '').replace(/\r?\n/g, ' '));
+    lines.push('', '> 智能综合诊断：' + escapeMdHtml(s.diagnosis || '').replace(/\r?\n/g, ' '));
     return lines.join('\n');
   }
 
@@ -1197,6 +1234,7 @@
       deck: [],
       map: generateSpireMap(),
       currentNodeId: null,
+      lockedNodeId: null,
       visitedIds: [],
       usedIds: [],
       preferLatest: true,
@@ -1223,6 +1261,11 @@
 
   function getSelectableNodeIds(run) {
     if (!run || run.status !== 'map') return [];
+    if (run.hp <= 0 || run.pendingDefeat) return [];
+    if (run.lockedNodeId) {
+      const locked = getNodeById(run, run.lockedNodeId);
+      if (locked && !locked.resolved) return [locked.id];
+    }
     if (!run.currentNodeId) return run.map[0].map(function (n) { return n.id; });
     const cur = getNodeById(run, run.currentNodeId);
     return cur ? cur.nextIds.slice() : [];
@@ -1230,8 +1273,11 @@
 
   function completeNode(run, node) {
     if (!run || !node || run.isQuickPractice) return;
+    node.resolved = true;
+    delete node.enemyState;
     run.currentNodeId = node.id;
     run.activeNodeId = null;
+    run.lockedNodeId = null;
     run.floor = Math.max(Number(run.floor) || 0, Number(node.floor) || 0);
     if (!Array.isArray(run.visitedIds)) run.visitedIds = [];
     if (!run.visitedIds.includes(node.id)) run.visitedIds.push(node.id);

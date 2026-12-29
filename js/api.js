@@ -87,8 +87,21 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : {};
       const merged = Object.assign({}, DEFAULT_CFG, (parsed && typeof parsed === 'object') ? parsed : {});
-      const sessKey = readSessionKey();
-      if (sessKey) merged.apiKey = sessKey;
+      let sessKey = readSessionKey();
+      // Auto-migrate & scrub any legacy plaintext apiKey left in localStorage when sessionOnlyKey is active
+      if (parsed && typeof parsed === 'object' && typeof parsed.apiKey === 'string' && parsed.apiKey.trim() && merged.sessionOnlyKey !== false) {
+        if (!sessKey) {
+          sessKey = parsed.apiKey.trim();
+          writeSessionKey(sessKey);
+        }
+        try {
+          const scrubbed = Object.assign({}, parsed, { apiKey: '', sessionOnlyKey: true });
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
+        } catch (e) {}
+        merged.apiKey = sessKey;
+      } else if (sessKey) {
+        merged.apiKey = sessKey;
+      }
       return merged;
     } catch (e) {
       return Object.assign({}, DEFAULT_CFG);
@@ -307,9 +320,11 @@
     const origin = (window.location && /^https?:\/\//.test(window.location.origin))
       ? window.location.origin
       : 'http://127.0.0.1:4188';
-    const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
-    if (tok) headers['X-Spire-Token'] = tok;
+    if (!tok) {
+      throw new Error('缺少本地会话令牌（X-Spire-Token），请通过本地启动服务访问页面后重试。');
+    }
+    const headers = { 'Content-Type': 'application/json', 'X-Spire-Token': tok };
     const res = await fetchJsonWithTimeout(origin + '/api/antigravity/chat', {
       method: 'POST',
       headers: headers,
@@ -390,9 +405,11 @@
   }
 
   async function syncMistakesToNotebook(markdown) {
-    const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
-    if (tok) headers['X-Spire-Token'] = tok;
+    if (!tok) {
+      throw new Error('缺少本地会话令牌（X-Spire-Token），请通过本地启动服务打开游戏后再同步。');
+    }
+    const headers = { 'Content-Type': 'application/json', 'X-Spire-Token': tok };
     const res = await fetchJsonWithTimeout('/api/mistakes/sync', {
       method: 'POST',
       headers: headers,

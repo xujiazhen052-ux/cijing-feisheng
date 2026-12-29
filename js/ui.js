@@ -130,6 +130,10 @@
     if (state.view === 'title') return false;
     Sound.SFX.click();
 
+    if (state.view === 'combat' && state.run && !state.run.isQuickPractice) {
+      if ((state.run.hp <= 0 || state.run.pendingDefeat) && UI.finishRun) { UI.finishRun(false); return true; }
+      if (state.combat && state.combat.enemy && state.combat.enemy.hp <= 0 && UI.handleCombatVictory) { UI.handleCombatVictory(); return true; }
+    }
     const ctx = getBackBarContext();
     const expectedParent = ctx ? ctx.parentKey : 'title';
     const prevStackKey = state.navStack.length >= 2 ? state.navStack[state.navStack.length - 2] : '';
@@ -146,6 +150,8 @@
       return true;
     }
     if ((state.view === 'combat' && state.run && !state.run.isQuickPractice) || state.view === 'rest' || state.view === 'loot') {
+      if (state.run && (state.run.hp <= 0 || state.run.pendingDefeat) && UI.finishRun) { UI.finishRun(false); return true; }
+      if (state.view === 'combat' && state.combat && state.combat.enemy && state.combat.enemy.hp <= 0 && UI.handleCombatVictory) { UI.handleCombatVictory(); return true; }
       if (UI.renderMap) UI.renderMap(true);
       return true;
     }
@@ -404,6 +410,9 @@
 
   function startClimbOrResume(forceNew, replaceHistory) {
     if (UI.cancelPendingAi) UI.cancelPendingAi();
+    if (!forceNew && state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) {
+      if (UI.finishRun) { UI.finishRun(false); return; }
+    }
     const saved = Engine.loadRun();
     state.run = (!forceNew && saved && saved.status === 'map' && Array.isArray(saved.map) && saved.map.length === 5) ? saved : Engine.createNewRun('balanced');
     UI.renderMap(Boolean(replaceHistory));
@@ -575,9 +584,7 @@
     $('apiForm').addEventListener('submit', function (e) {
       e.preventDefault();
       try {
-        API.saveConfig(readApiForm());
-        updateApiStatusDot();
-        $('apiDialog').close();
+        API.saveConfig(readApiForm()); updateApiStatusDot(); $('apiDialog').close();
         showToast('AI 扩展配置已保存');
         if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody();
       } catch (err) {
@@ -591,12 +598,8 @@
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
         if (document.querySelector('dialog.spire-dialog[open]')) return;
-        const active = document.activeElement;
-        const tag = active && active.tagName ? active.tagName.toLowerCase() : '';
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-          if (typeof active.blur === 'function') active.blur();
-          return;
-        }
+        const active = document.activeElement, tag = active && active.tagName ? active.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') { if (typeof active.blur === 'function') active.blur(); return; }
         if (state.view !== 'title') { e.preventDefault(); goBack(); return; }
       }
       if (UI.handleCombatKeydown) UI.handleCombatKeydown(e);
@@ -606,15 +609,12 @@
   async function init() {
     if (Engine.setStorageErrorHandler) Engine.setStorageErrorHandler(function (msg) { showToast(msg); });
     if (global.SpireTelemetry) global.SpireTelemetry.init();
-    const isWeb = Boolean(API.isStaticWebMode && API.isStaticWebMode());
-    if (isWeb) {
+    if (API.isStaticWebMode && API.isStaticWebMode()) {
       if ($('syncNotebookBtn')) $('syncNotebookBtn').hidden = true;
       if ($('navAudioBtn')) $('navAudioBtn').hidden = true;
     }
     Sound.onSpeakingChange(function (playing) { if (UI.syncAudioButtons) UI.syncAudioButtons(playing); });
-    bindGlobalEvents();
-    hydrateInitialRoute();
-    updateConsentBanner();
+    bindGlobalEvents(); hydrateInitialRoute(); updateConsentBanner();
     state.serverInfo = await API.checkServerHealth();
     Sound.setServerTts(state.serverInfo.ttsReady, state.serverInfo.ttsVoice);
     if (state.serverInfo.server && state.serverInfo.audioCount > 0) {
@@ -626,8 +626,7 @@
     updateApiStatusDot();
     const cfg = API.loadConfig();
     if (!cfg.apiKey && state.serverInfo.agyInstalled && !localStorage.getItem('synonym_spire_api_cfg_v1')) {
-      API.saveConfig({ protocol: 'antigravity' });
-      updateApiStatusDot();
+      API.saveConfig({ protocol: 'antigravity' }); updateApiStatusDot();
     }
   }
 

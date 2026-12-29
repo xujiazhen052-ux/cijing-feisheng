@@ -37,6 +37,9 @@
     state.view = 'map';
     state.combat = null;
 
+    if (state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) {
+      if (UI.finishRun) { UI.finishRun(false); return; }
+    }
     if (!state.run || state.run.isQuickPractice || !Array.isArray(state.run.map) || !state.run.map.length) {
       state.run = Engine.createNewRun('balanced');
     }
@@ -109,9 +112,11 @@
     });
 
     const nextStageNum = Math.min(run.map.length, (run.floor || 0) + 1);
-    const guideText = run.floor === 0
-      ? '玩法说明：点击下方闪烁绿色圆环的任意第 1 关节点开始挑战（共 5 关，答对出剑、答错扣血，约 5 分钟通关）。'
-      : ('请点击下方闪烁的【第 ' + nextStageNum + ' 关】节点继续闯关（当前气血 ' + run.hp + '/' + run.maxHp + '）。');
+    const guideText = run.lockedNodeId
+      ? ('当前正在攻打【第 ' + nextStageNum + ' 关】（已锁定且保留敌方残血进度），请点击下方闪烁节点继续战斗。')
+      : (run.floor === 0
+        ? '玩法说明：点击下方闪烁绿色圆环的任意第 1 关节点开始挑战（共 5 关，答对出剑、答错扣血，约 5 分钟通关）。'
+        : ('请点击下方闪烁的【第 ' + nextStageNum + ' 关】节点继续闯关（当前气血 ' + run.hp + '/' + run.maxHp + '）。'));
 
     $('stage').innerHTML =
       '<div class="map-single-shell">' +

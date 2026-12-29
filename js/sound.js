@@ -9,6 +9,7 @@
   let activeUtterance = null;
   let activeHtmlAudio = null;
   let activeClipTimer = null;
+  const activeCancelHooks = new Set();
   let serverTtsReady = null; // null = auto-detect on http, true/false once known
   let serverTtsVoice = '';
   let availableAudioIds = new Set();
@@ -148,9 +149,17 @@
     }
   }
 
+  function registerCancelHook(fn) {
+    activeCancelHooks.add(fn);
+    return function unregister() { activeCancelHooks.delete(fn); };
+  }
+
   function stopSpeech() {
     speechQueueToken++;
     clearClipTimer();
+    const hooks = Array.from(activeCancelHooks);
+    activeCancelHooks.clear();
+    hooks.forEach(function (fn) { try { fn(); } catch (e) {} });
     if (activeHtmlAudio) {
       try {
         activeHtmlAudio.onended = null;
@@ -199,15 +208,19 @@
         resolve('ready');
         return;
       }
+      let settled = false;
       const cleanup = function () {
         audio.removeEventListener('loadedmetadata', onMeta);
         audio.removeEventListener('canplay', onMeta);
         audio.removeEventListener('error', onErr);
         clearTimeout(timeout);
+        unregisterCancel();
       };
-      const onMeta = function () { cleanup(); resolve('ready'); };
-      const onErr = function () { cleanup(); reject(new Error('CLIP_LOAD_ERROR')); };
-      const timeout = setTimeout(function () { cleanup(); reject(new Error('CLIP_TIMEOUT')); }, 4500);
+      const onMeta = function () { if (settled) return; settled = true; cleanup(); resolve('ready'); };
+      const onErr = function () { if (settled) return; settled = true; cleanup(); reject(new Error('CLIP_LOAD_ERROR')); };
+      const onCancel = function () { if (settled) return; settled = true; cleanup(); resolve('canceled'); };
+      const unregisterCancel = registerCancelHook(onCancel);
+      const timeout = setTimeout(function () { if (settled) return; settled = true; cleanup(); reject(new Error('CLIP_TIMEOUT')); }, 4500);
       audio.addEventListener('loadedmetadata', onMeta);
       audio.addEventListener('canplay', onMeta);
       audio.addEventListener('error', onErr);
@@ -224,16 +237,19 @@
         return;
       }
       let settled = false;
-      const done = function () {
+      const done = function (status) {
         if (settled) return;
         settled = true;
-        audio.removeEventListener('seeked', done);
+        audio.removeEventListener('seeked', onSeeked);
         clearTimeout(timer);
-        resolve('seeked');
+        unregisterCancel();
+        resolve(status || 'seeked');
       };
-      const timer = setTimeout(done, 1200);
-      audio.addEventListener('seeked', done);
-      try { audio.currentTime = clamped; } catch (e) { done(); }
+      const onSeeked = function () { done('seeked'); };
+      const unregisterCancel = registerCancelHook(function () { done('canceled'); });
+      const timer = setTimeout(function () { done('seeked'); }, 1200);
+      audio.addEventListener('seeked', onSeeked);
+      try { audio.currentTime = clamped; } catch (e) { done('seeked'); }
     });
   }
 
@@ -261,23 +277,28 @@
       await new Promise(function (resolve, reject) {
         if (token !== speechQueueToken) { resolve('canceled'); return; }
 
+        let settled = false;
         let lastLineIdx = -1;
         const lines = Array.isArray(opts.lines) ? opts.lines : null;
         const clipSpan = Math.max(1, eSec - sSec);
 
-        const finishClip = function () {
+        const finishClip = function (status) {
+          if (settled) return;
+          settled = true;
           clearClipTimer();
+          unregisterCancel();
           audio.onended = null;
           audio.onerror = null;
           audio.onplaying = null;
           audio.ontimeupdate = null;
           try { audio.pause(); } catch (e) {}
           if (activeHtmlAudio === audio) activeHtmlAudio = null;
-          resolve('ended');
+          resolve(status || 'ended');
         };
+        const unregisterCancel = registerCancelHook(function () { finishClip('canceled'); });
 
         const checkProgress = function () {
-          if (token !== speechQueueToken) { finishClip(); return; }
+          if (token !== speechQueueToken) { finishClip('canceled'); return; }
           const cur = audio.currentTime || 0;
           if (lines && lines.length && opts.onLineStart) {
             const frac = Math.max(0, Math.min(0.999, (cur - sSec) / clipSpan));
@@ -291,7 +312,7 @@
             try { opts.onProgress(Math.max(0, cur - sSec), clipSpan); } catch (e) {}
           }
           if (cur >= eSec) {
-            finishClip();
+            finishClip('ended');
           }
         };
 
@@ -301,9 +322,12 @@
           if (opts.onStart) opts.onStart('real_mp3');
         };
         audio.ontimeupdate = checkProgress;
-        audio.onended = finishClip;
+        audio.onended = function () { finishClip('ended'); };
         audio.onerror = function () {
+          if (settled) return;
+          settled = true;
           clearClipTimer();
+          unregisterCancel();
           if (activeHtmlAudio === audio) activeHtmlAudio = null;
           reject(new Error('CLIP_PLAY_ERROR'));
         };
@@ -312,7 +336,10 @@
         const p = audio.play();
         if (p && typeof p.then === 'function') {
           p.catch(function (err) {
+            if (settled) return;
+            settled = true;
             clearClipTimer();
+            unregisterCancel();
             if (activeHtmlAudio === audio) activeHtmlAudio = null;
             reject(err);
           });
@@ -388,27 +415,33 @@
       const audio = new Audio(url);
       activeHtmlAudio = audio;
       audio.volume = 1.0;
+      let settled = false;
+
+      const finish = function (status, err) {
+        if (settled) return;
+        settled = true;
+        unregisterCancel();
+        audio.onplaying = null;
+        audio.onended = null;
+        audio.onerror = null;
+        if (status === 'canceled') { try { audio.pause(); } catch (e) {} }
+        if (activeHtmlAudio === audio) activeHtmlAudio = null;
+        if (err) reject(err);
+        else resolve(status || 'ended');
+      };
+      const unregisterCancel = registerCancelHook(function () { finish('canceled'); });
 
       audio.onplaying = function () {
         if (token !== speechQueueToken) return;
         notifySpeaking(true, { source: 'tts' });
         if (opts && opts.onStart) opts.onStart('tts');
       };
-      audio.onended = function () {
-        if (activeHtmlAudio === audio) activeHtmlAudio = null;
-        resolve('ended');
-      };
-      audio.onerror = function () {
-        if (activeHtmlAudio === audio) activeHtmlAudio = null;
-        reject(new Error('Audio element decode/play error'));
-      };
+      audio.onended = function () { finish('ended'); };
+      audio.onerror = function () { finish('error', new Error('Audio element decode/play error')); };
 
       const p = audio.play();
       if (p && typeof p.then === 'function') {
-        p.catch(function (err) {
-          if (activeHtmlAudio === audio) activeHtmlAudio = null;
-          reject(err);
-        });
+        p.catch(function (err) { finish('error', err); });
       }
     });
   }
@@ -417,9 +450,27 @@
   function speakViaBrowserTts(text, token, opts) {
     return new Promise(function (resolve, reject) {
       if (!('speechSynthesis' in window)) { reject(new Error('NO_BROWSER_TTS')); return; }
-      setTimeout(function () {
-        if (token !== speechQueueToken) { resolve('canceled'); return; }
-        const utt = new SpeechSynthesisUtterance(String(text || ''));
+      let settled = false;
+      let startDelayId = null;
+      let watchdog = null;
+      let utt = null;
+
+      const finish = function (status, err) {
+        if (settled) return;
+        settled = true;
+        unregisterCancel();
+        if (startDelayId) { clearTimeout(startDelayId); startDelayId = null; }
+        if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+        if (utt && activeUtterance === utt) activeUtterance = null;
+        if (err) reject(err);
+        else resolve(status || 'ended');
+      };
+      const unregisterCancel = registerCancelHook(function () { finish('canceled'); });
+
+      startDelayId = setTimeout(function () {
+        startDelayId = null;
+        if (settled || token !== speechQueueToken) { finish('canceled'); return; }
+        utt = new SpeechSynthesisUtterance(String(text || ''));
         activeUtterance = utt;
         const voice = pickBrowserVoice((opts && opts.voiceIndex) || 0);
         if (voice) utt.voice = voice;
@@ -428,36 +479,30 @@
         utt.pitch = (opts && opts.pitch) || 1.0;
 
         let started = false;
-        const watchdog = setTimeout(function () {
+        watchdog = setTimeout(function () {
           if (!started && token === speechQueueToken) {
-            reject(new Error('TTS_TIMEOUT'));
+            finish('error', new Error('TTS_TIMEOUT'));
           }
         }, 1600);
 
         utt.onstart = function () {
           started = true;
-          clearTimeout(watchdog);
+          if (watchdog) { clearTimeout(watchdog); watchdog = null; }
           if (token !== speechQueueToken) return;
           notifySpeaking(true, { source: 'browser_tts' });
           if (opts && opts.onStart) opts.onStart('browser_tts');
         };
-        utt.onend = function () {
-          clearTimeout(watchdog);
-          if (activeUtterance === utt) activeUtterance = null;
-          resolve('ended');
-        };
+        utt.onend = function () { finish('ended'); };
         utt.onerror = function (ev) {
-          clearTimeout(watchdog);
-          if (activeUtterance === utt) activeUtterance = null;
-          reject(new Error('Browser TTS error: ' + ((ev && ev.error) || 'unknown')));
+          if (token !== speechQueueToken) { finish('canceled'); return; }
+          finish('error', new Error('Browser TTS error: ' + ((ev && ev.error) || 'unknown')));
         };
 
         try {
           window.speechSynthesis.resume();
           window.speechSynthesis.speak(utt);
         } catch (err) {
-          clearTimeout(watchdog);
-          reject(err);
+          finish('error', err);
         }
       }, 70);
     });
@@ -564,7 +609,12 @@
 
       if (token !== speechQueueToken) return;
       if (i + 1 < lines.length) {
-        await new Promise(function (r) { setTimeout(r, 260); });
+        await new Promise(function (r) {
+          let done = false;
+          const finishDelay = function () { if (done) return; done = true; clearTimeout(tid); unregister(); r(); };
+          const unregister = registerCancelHook(finishDelay);
+          const tid = setTimeout(finishDelay, 260);
+        });
       }
     }
 

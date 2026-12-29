@@ -223,7 +223,7 @@
     global.SpireSound.speakText(item.w, {
       rate: speed,
       onAutoplayBlocked: function () {
-        if (isAuto && hooks.showToast) hooks.showToast('浏览器拦截了自动发声，请按 Tab 或点击「▶ 播报单词」');
+        if (isAuto && hooks.showToast) hooks.showToast('浏览器拦截了自动发声，请按 Alt+R（或 F2）或点击「▶ 播报单词」');
       },
       onError: function () {
         if (hooks.showToast) hooks.showToast('语音播报失败，请确认本地语音服务已开启');

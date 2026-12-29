@@ -44,7 +44,7 @@
       if (b.audioCount) extras.push(b.audioCount + '音轨');
       if (b.testPdfs && b.testPdfs.length) extras.push('原书');
       if (b.analysisPdfId) extras.push('精讲');
-      return '<option value="' + b.book + '">' + Engine.escapeHtml(b.title + ' · ' + extras.join('/')) + '</option>';
+      return '<option value="' + Engine.escapeHtml(b.book) + '">' + Engine.escapeHtml(b.title + ' · ' + extras.join('/')) + '</option>';
     }).join('');
 
     if (o.book && state.libraryBooks.some(function (b) { return b.book === Number(o.book); })) {
@@ -84,13 +84,13 @@
       const sel = $('cambridgeTrackSelect');
       const tracks = book.tracks || [];
       if (!tracks.length) {
-        sel.innerHTML = '<option value="">《剑' + book.book + '》暂无匹配本地 MP3</option>';
+        sel.innerHTML = '<option value="">《剑' + Engine.escapeHtml(book.book) + '》暂无匹配本地 MP3</option>';
         $('audioTrackStatus').textContent = '可切换其他书册或查看原书/精讲 PDF';
       } else {
         sel.innerHTML = tracks.map(function (t) {
           return '<option value="' + Engine.escapeHtml(t.id) + '">' + Engine.escapeHtml(t.label) + ' — ' + Engine.escapeHtml(t.name) + '</option>';
         }).join('');
-        $('audioTrackStatus').textContent = '《剑' + book.book + '》已挂载 ' + tracks.length + ' 条原声音轨（全库共 ' + state.libraryBooks.length + ' 册）';
+        $('audioTrackStatus').textContent = '《剑' + String(book.book) + '》已挂载 ' + tracks.length + ' 条原声音轨（全库共 ' + state.libraryBooks.length + ' 册）';
         loadSelectedCambridgeTrack();
       }
       return;
@@ -103,7 +103,7 @@
     if (state.libTab === 'test') {
       const pdfs = book.testPdfs || [];
       if (!pdfs.length) {
-        subBar.innerHTML = '<span class="muted-note">《剑' + book.book + '》未检测到真题原书 PDF。</span>';
+        subBar.innerHTML = '<span class="muted-note">《剑' + Engine.escapeHtml(book.book) + '》未检测到真题原书 PDF。</span>';
         frame.removeAttribute('data-loaded-url');
         frame.src = 'about:blank';
         extLink.hidden = true;
@@ -132,8 +132,8 @@
         const jumpC19 = book.book !== 19
           ? '<button type="button" class="ghost-btn" id="jumpToC19AnalysisBtn">查阅《剑19》无水印精讲解析</button>'
           : '';
-        subBar.innerHTML = '<span class="muted-note">《剑' + book.book + '》最新真题的深度精讲已直接融合进游戏战斗解析中；原书末页自带官方录音原文与答案。</span>' +
-          '<button type="button" class="ghost-btn" id="jumpToOrigPdfBtn">打开《剑' + book.book + '》原书录音原文与答案</button>' +
+        subBar.innerHTML = '<span class="muted-note">《剑' + Engine.escapeHtml(book.book) + '》最新真题的深度精讲已直接融合进游戏战斗解析中；原书末页自带官方录音原文与答案。</span>' +
+          '<button type="button" class="ghost-btn" id="jumpToOrigPdfBtn">打开《剑' + Engine.escapeHtml(book.book) + '》原书录音原文与答案</button>' +
           jumpC19;
         if ($('jumpToOrigPdfBtn')) $('jumpToOrigPdfBtn').addEventListener('click', function () { state.libTab = 'test'; renderLibraryView(); });
         if ($('jumpToC19AnalysisBtn')) $('jumpToC19AnalysisBtn').addEventListener('click', function () { state.libSelectedBook = 19; $('libraryBookSelect').value = '19'; renderLibraryView(); });

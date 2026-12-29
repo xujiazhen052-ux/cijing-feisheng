@@ -36,11 +36,14 @@
   }
 
   function setConsent(val) {
+    const prev = getConsent();
     const clean = val === 'granted' ? 'granted' : 'declined';
-    try { localStorage.setItem(CONSENT_KEY, clean); } catch (e) {}
-    if (clean === 'declined') {
+    if (clean === 'declined' || prev !== 'granted') {
+      // Never retroactively upload pre-consent / stale queued records when opting in
       saveQueue([]);
-    } else if (isCloudConfigured()) {
+    }
+    try { localStorage.setItem(CONSENT_KEY, clean); } catch (e) {}
+    if (clean === 'granted' && isCloudConfigured()) {
       flushQueue();
     }
     return clean;
@@ -84,16 +87,29 @@
     return out;
   }
 
+  function isHighEntropyParticipantId(id) {
+    return /^S-[23456789A-HJ-NP-Z]{10,}$/.test(String(id || ''));
+  }
+
   function loadParticipant() {
     try {
       const raw = localStorage.getItem(PARTICIPANT_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.id) {
-          if (!parsed.token || String(parsed.token).length < 16) {
+          let mutated = false;
+          if (!isHighEntropyParticipantId(parsed.id)) {
+            // Auto-migrate legacy 4-char low-entropy IDs (~20-bit) to 10-char 50-bit IDs + fresh owner token
+            parsed.id = randomParticipantId();
             parsed.token = randomOwnerToken();
-            saveParticipant(parsed);
+            parsed.migratedAt = new Date().toISOString();
+            saveQueue([]);
+            mutated = true;
+          } else if (!parsed.token || String(parsed.token).length < 16) {
+            parsed.token = randomOwnerToken();
+            mutated = true;
           }
+          if (mutated) saveParticipant(parsed);
           return parsed;
         }
       }
