@@ -316,9 +316,13 @@ BEGIN
   END IF;
 
   v_token_hash := encode(sha256(convert_to(TRIM(p_participant_token), 'UTF8')), 'hex');
+  -- Lock the participant row (same lock order as record/delete) so a tag
+  -- cannot interleave with erasure: it either lands before the scrub or
+  -- observes revoked = TRUE afterwards and is rejected.
   SELECT token_hash, revoked INTO v_existing_hash, v_revoked
   FROM public.spire_participants
-  WHERE participant_id = LEFT(TRIM(p_participant_id), 32);
+  WHERE participant_id = LEFT(TRIM(p_participant_id), 32)
+  FOR UPDATE;
 
   IF v_existing_hash IS NULL OR v_existing_hash IS DISTINCT FROM v_token_hash OR COALESCE(v_revoked, FALSE) THEN
     RAISE EXCEPTION 'participant ownership mismatch';
@@ -355,9 +359,16 @@ BEGIN
   END IF;
 
   v_token_hash := encode(sha256(convert_to(v_token, 'UTF8')), 'hex');
+  -- Lock the participant row for the whole erasure. spire_record_attempt and
+  -- spire_tag_error_v2 take the same row lock before writing, so a concurrent
+  -- upload is serialized either entirely before this delete (and is scrubbed
+  -- below) or entirely after it (and then sees revoked = TRUE and is
+  -- rejected). Without the lock an upload could insert after the scrub and
+  -- resurrect rows under an ID the client has already rotated away.
   SELECT token_hash INTO v_existing_hash
   FROM public.spire_participants
-  WHERE participant_id = v_pid;
+  WHERE participant_id = v_pid
+  FOR UPDATE;
 
   IF v_existing_hash IS NULL THEN
     RETURN 0;
