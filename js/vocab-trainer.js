@@ -441,7 +441,7 @@
     if (elErr) {
       elErr.textContent = currentWordErrors > 0
         ? ('本词已错 ' + currentWordErrors + ' 次 · 拼写正确后立即进入下一词')
-        : '听音落笔 · 按 Enter 校验，Tab 重播，Shift+Tab 慢读';
+        : '听音落笔 · 按 Enter 校验，Alt+R（或 F2）重播，Alt+S 慢读';
     }
   }
 
@@ -500,8 +500,8 @@
       '<div class="vocab-progress-track"><div class="vocab-progress-fill" style="width:' + pct + '%"></div></div>' +
 
       '<div class="vocab-audio-bar">' +
-        '<button type="button" class="primary-btn" id="vocabPlayBtn">▶ 播报单词 [Tab]</button>' +
-        '<button type="button" class="ghost-btn" id="vocabSlowBtn">0.75× 慢读 [Shift+Tab]</button>' +
+        '<button type="button" class="primary-btn" id="vocabPlayBtn">▶ 播报单词 [Alt+R]</button>' +
+        '<button type="button" class="ghost-btn" id="vocabSlowBtn">0.75× 慢读 [Alt+S]</button>' +
         '<canvas id="vocabWaveCanvas" class="wave-canvas"></canvas>' +
       '</div>' +
 
@@ -518,7 +518,7 @@
         '</div>' +
       '</div>' +
 
-      '<div id="vocabFlashBox" class="vocab-flash-box" hidden></div>' +
+      '<div id="vocabFlashBox" class="vocab-flash-box" aria-live="polite" hidden></div>' +
 
       '<form class="vocab-form" id="vocabForm" autocomplete="off">' +
         '<input type="text" id="vocabInput" class="vocab-input" placeholder="听音拼写英文单词，按 Enter 确认…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">' +
@@ -528,7 +528,7 @@
       '<div class="vocab-foot-note" id="vocabCurAttemptNote">' +
         (currentWordErrors > 0
           ? ('本词已错 ' + currentWordErrors + ' 次 · 拼写正确后立即进入下一词')
-          : '听音落笔 · 按 Enter 校验，Tab 重播，Shift+Tab 慢读') +
+          : '听音落笔 · 按 Enter 校验，Alt+R（或 F2）重播，Alt+S 慢读') +
       '</div>';
   }
 
@@ -890,9 +890,13 @@
   function onKeyDown(e) {
     if (!mounted || subTab !== 'practice' || sessionFinished) return;
     if (document.querySelector('dialog[open]')) return;
-    if (e.key === 'Tab') {
+    if (e.ctrlKey || e.metaKey) return;
+    const keyLower = String(e.key || '').toLowerCase();
+    // Never hijack Tab / Shift+Tab so keyboard focus navigation stays fully accessible
+    if (e.key === 'F2' || (e.altKey && (keyLower === 'r' || keyLower === 's'))) {
       e.preventDefault();
-      speakCurrentWord(e.shiftKey ? 0.75 : 0.94, false);
+      const isSlow = (e.key === 'F2' && e.shiftKey) || (e.altKey && keyLower === 's');
+      speakCurrentWord(isSlow ? 0.75 : 0.94, false);
       const inp = document.getElementById('vocabInput');
       if (inp) inp.focus();
     }

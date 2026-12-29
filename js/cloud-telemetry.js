@@ -56,8 +56,17 @@
 
   function randomParticipantId() {
     const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const len = 10; // 10 * 5 = 50 bits of entropy (~39M users for 50% collision)
     let code = 'S-';
-    for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    try {
+      if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(len);
+        global.crypto.getRandomValues(bytes);
+        for (let i = 0; i < len; i++) code += chars[bytes[i] & 31];
+        return code;
+      }
+    } catch (e) {}
+    for (let i = 0; i < len; i++) code += chars[Math.floor(Math.random() * chars.length)];
     return code;
   }
 
@@ -199,6 +208,16 @@
     });
   }
 
+  function makeHttpError(label, status) {
+    const err = new Error(label + ' HTTP ' + status);
+    err.httpStatus = status;
+    return err;
+  }
+
+  function isPermanentClientStatus(status) {
+    return status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
+  }
+
   async function sendToWorker(cfg, evt) {
     const base = String(cfg.workerEndpoint || '').replace(/\/+$/, '');
     const path = evt.eventType === 'error_tag' ? '/error-tag' : '/attempt';
@@ -207,7 +226,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(evt.payload)
     });
-    if (!res.ok) throw new Error('Worker telemetry HTTP ' + res.status);
+    if (!res.ok) throw makeHttpError('Worker telemetry', res.status);
   }
 
   async function sendToSupabase(cfg, evt) {
@@ -228,7 +247,7 @@
           p_participant_token: evt.payload.participant_token || loadParticipant().token
         })
       });
-      if (!res.ok) throw new Error('Supabase RPC tag HTTP ' + res.status);
+      if (!res.ok) throw makeHttpError('Supabase RPC tag', res.status);
       return;
     }
     const payload = Object.assign({}, evt.payload);
@@ -238,20 +257,23 @@
       headers: headers,
       body: JSON.stringify({ p_payload: payload })
     });
-    if (!res.ok) throw new Error('Supabase RPC attempt HTTP ' + res.status);
+    if (!res.ok) throw makeHttpError('Supabase RPC attempt', res.status);
   }
 
+  const MAX_TRANSIENT_RETRIES = 5;
+
   async function flushQueue() {
-    if (!isCloudEnabled()) return { ok: false, pending: loadQueue().length, sent: 0 };
+    if (!isCloudEnabled()) return { ok: false, pending: loadQueue().length, sent: 0, dropped: 0 };
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return { ok: false, pending: loadQueue().length, sent: 0 };
+      return { ok: false, pending: loadQueue().length, sent: 0, dropped: 0 };
     }
     if (flushPromise) return flushPromise;
-    if (!loadQueue().length) return { ok: true, pending: 0, sent: 0 };
+    if (!loadQueue().length) return { ok: true, pending: 0, sent: 0, dropped: 0 };
 
     const active = (async function () {
       const cfg = getCfg();
       let sent = 0;
+      let dropped = 0;
       while (true) {
         if (!isCloudEnabled()) break;
         const q = loadQueue();
@@ -266,10 +288,30 @@
           sent++;
           bumpSyncedCount(1);
         } catch (err) {
-          return { ok: false, pending: loadQueue().length, sent: sent };
+          const status = err && Number(err.httpStatus) || 0;
+          const latest = loadQueue();
+          if (!latest.length) break;
+          if (isPermanentClientStatus(status)) {
+            // Permanent client rejection (e.g. invalid schema / revoked ID): drop poison item so tail is never blocked
+            latest.shift();
+            saveQueue(latest);
+            dropped++;
+            continue;
+          }
+          const retries = (Number(latest[0]._retries) || 0) + 1;
+          if (retries >= MAX_TRANSIENT_RETRIES) {
+            latest.shift();
+            saveQueue(latest);
+            dropped++;
+            continue;
+          }
+          latest[0]._retries = retries;
+          saveQueue(latest);
+          return { ok: false, pending: latest.length, sent: sent, dropped: dropped };
         }
       }
-      return { ok: true, pending: 0, sent: sent };
+      const rem = loadQueue().length;
+      return { ok: rem === 0, pending: rem, sent: sent, dropped: dropped };
     })();
 
     flushPromise = active;

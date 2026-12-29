@@ -199,12 +199,27 @@
         });
       }
       if ($('cloudAdminExportBtn') && global.SpireTelemetry) {
-        $('cloudAdminExportBtn').addEventListener('click', function () {
-          const key = window.prompt('请输入你在 Cloudflare Worker 中设置的 ADMIN_EXPORT_KEY：');
-          if (!key) return;
-          const st = global.SpireTelemetry.getStatus();
-          const url = String(st.workerEndpoint || '').replace(/\/+$/, '') + '/export?key=' + encodeURIComponent(key.trim());
-          window.open(url, '_blank', 'noopener');
+        $('cloudAdminExportBtn').addEventListener('click', async function () {
+          const key = window.prompt('请输入你在 Cloudflare Worker 中设置的 ADMIN_EXPORT_KEY（将仅通过请求头 X-Admin-Key 发送，不会写入网址或历史记录）：');
+          if (!key || !key.trim()) return;
+          const btn = $('cloudAdminExportBtn');
+          if (btn) btn.disabled = true;
+          try {
+            const st = global.SpireTelemetry.getStatus();
+            const endpoint = String(st.workerEndpoint || '').replace(/\/+$/, '') + '/export';
+            const res = await fetch(endpoint, {
+              method: 'GET',
+              headers: { 'X-Admin-Key': key.trim() }
+            });
+            if (!res.ok) throw new Error('导出失败（HTTP ' + res.status + '，请核对密钥）');
+            const csv = await res.text();
+            downloadTextFile('spire-class-attempts-' + new Date().toISOString().slice(0, 10) + '.csv', csv, 'text/csv;charset=utf-8');
+            UI.showToast('已通过安全请求头导出全班数据 CSV');
+          } catch (err) {
+            UI.showToast(err && err.message ? err.message : '导出失败，请检查网络与 Worker 配置');
+          } finally {
+            if (btn) btn.disabled = false;
+          }
         });
       }
       if ($('copyWeaknessReportBtn')) {

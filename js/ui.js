@@ -27,7 +27,8 @@
     currentRouteKey: '',
     navStack: [],
     lastApiHost: '',
-    lastApiProto: ''
+    lastApiProto: '',
+    vocabLoadPromise: null
   };
 
   /* ==================== Unified Back-Bar, Breadcrumbs & History Stack ==================== */
@@ -171,9 +172,10 @@
       else if (st.view === 'map' || st.view === 'stage') startClimbOrResume(false);
       else if (st.view === 'practice') startQuickPractice(st.mode || 'listening_dictation');
       else if (st.view === 'vocab') {
-        if (state.view !== 'vocab') openVocabTrainer();
-        if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab(st.subTab || 'practice', true);
-        syncRoute({ key: 'vocab:' + (st.subTab || 'practice'), view: 'vocab', subTab: st.subTab || 'practice', hash: st.subTab === 'browse' ? '#vocab-browse' : '#vocab' }, true);
+        const sub = st.subTab === 'browse' ? 'browse' : 'practice';
+        if (state.view !== 'vocab') openVocabTrainer(true, sub);
+        else if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab(sub, true);
+        syncRoute({ key: 'vocab:' + sub, view: 'vocab', subTab: sub, hash: sub === 'browse' ? '#vocab-browse' : '#vocab' }, true);
       } else renderTitle();
     } finally {
       state.handlingPopstate = false;
@@ -182,20 +184,12 @@
 
   function hydrateInitialRoute() {
     const hash = String((global.location && global.location.hash) || '').trim();
-    if (hash === '#vocab-browse') {
-      openVocabTrainer(true);
-      if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab('browse', true);
-      syncRoute({ key: 'vocab:browse', view: 'vocab', subTab: 'browse', hash: '#vocab-browse' }, true);
-      return;
-    }
-    if (hash === '#vocab') { openVocabTrainer(true); return; }
+    if (hash === '#vocab-browse') { openVocabTrainer(true, 'browse'); return; }
+    if (hash === '#vocab') { openVocabTrainer(true, 'practice'); return; }
     if (hash === '#climb' || hash.indexOf('#climb-') === 0) { startClimbOrResume(false, true); return; }
     if (hash.indexOf('#practice-') === 0) {
       const mode = hash.slice('#practice-'.length);
-      if (Engine.ROOM_META[mode] && !['elite', 'rest', 'boss'].includes(mode)) {
-        startQuickPractice(mode, true);
-        return;
-      }
+      if (Engine.ROOM_META[mode] && !['elite', 'rest', 'boss'].includes(mode)) { startQuickPractice(mode, true); return; }
     }
     renderTitle(true);
   }
@@ -312,65 +306,91 @@
 
   function buildEloMetricHtml(eloRes) {
     if (!eloRes) return '';
-    const sign = eloRes.playerDelta >= 0 ? '+' : '';
+    const delta = Number.isFinite(eloRes.playerDelta) ? eloRes.playerDelta : (Number(eloRes.delta) || 0);
+    const bandText = (eloRes.bandAfter != null && eloRes.bandAfter !== '') ? String(eloRes.bandAfter) : '待测';
+    const sign = delta >= 0 ? '+' : '';
     return '<div class="elo-metric-strip">' +
-      '<span class="elo-chip">耗时 ' + (eloRes.timeMs / 1000).toFixed(1) + 's' + (eloRes.overtime ? '（超时）' : '') + '</span>' +
-      '<span class="elo-chip">估分 ' + Engine.escapeHtml(eloRes.bandAfter) + '</span>' +
-      '<span class="elo-chip ' + (eloRes.playerDelta >= 0 ? 'up' : 'down') + '">能力分 ' + eloRes.playerBefore + ' → ' + eloRes.playerAfter + ' (' + sign + eloRes.playerDelta + ')</span>' +
+      '<span class="elo-chip">耗时 ' + ((Number(eloRes.timeMs) || 0) / 1000).toFixed(1) + 's' + (eloRes.overtime ? '（超时）' : '') + '</span>' +
+      '<span class="elo-chip">估分 ' + Engine.escapeHtml(bandText) + '</span>' +
+      '<span class="elo-chip ' + (delta >= 0 ? 'up' : 'down') + '">能力分 ' + eloRes.playerBefore + ' → ' + eloRes.playerAfter + ' (' + sign + delta + ')</span>' +
       '<span class="elo-chip">题难分 ' + eloRes.itemBefore + ' → ' + eloRes.itemAfter + '</span>' +
     '</div>';
   }
 
-  function stopWaveAnim() {
-    if (state.waveAnimId) { cancelAnimationFrame(state.waveAnimId); state.waveAnimId = null; }
-  }
+  function stopWaveAnim() { if (state.waveAnimId) { cancelAnimationFrame(state.waveAnimId); state.waveAnimId = null; } }
 
   function startWaveAnim(canvasId) {
     stopWaveAnim();
-    const canvas = $(canvasId);
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    let phase = 0;
+    const canvas = $(canvasId); if (!canvas) return;
+    const ctx = canvas.getContext('2d'); let phase = 0;
     function draw() {
-      const w = canvas.width = canvas.clientWidth || 240;
-      const h = canvas.height = 42;
+      const w = canvas.width = canvas.clientWidth || 240, h = canvas.height = 42, speaking = Sound.isSpeaking(), bars = 32, step = w / bars;
       ctx.clearRect(0, 0, w, h);
-      const speaking = Sound.isSpeaking();
-      const bars = 32;
-      const step = w / bars;
       for (let i = 0; i < bars; i++) {
         const amp = speaking ? (0.28 + 0.66 * Math.abs(Math.sin(phase * 0.12 + i * 0.48) * Math.cos(phase * 0.05 + i * 0.21))) : 0.15;
         const barH = Math.max(4, amp * (h - 8));
         ctx.fillStyle = speaking ? '#148f77' : 'rgba(77,108,102,0.28)';
         ctx.fillRect(i * step + 2, (h - barH) / 2, Math.max(2, step - 4), barH);
       }
-      phase++;
-      state.waveAnimId = requestAnimationFrame(draw);
+      phase++; state.waveAnimId = requestAnimationFrame(draw);
     }
     draw();
   }
 
   /* ==================== Launchers & Clean Home Screen ==================== */
-  function openVocabTrainer(replaceHistory) {
+  function loadScriptOnce(src) {
+    return new Promise(function (resolve, reject) {
+      const s = document.createElement('script');
+      s.src = src; s.async = false;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { reject(new Error('载入模块失败：' + src)); };
+      (document.body || document.head || document.documentElement).appendChild(s);
+    });
+  }
+
+  function ensureVocabModules() {
+    if (global.SpireVocabTrainer && Array.isArray(global.SpireVocabBank)) return Promise.resolve();
+    if (!state.vocabLoadPromise) {
+      state.vocabLoadPromise = (Array.isArray(global.SpireVocabBank) ? Promise.resolve() : loadScriptOnce('js/vocab-bank.js'))
+        .then(function () { return global.SpireVocabTrainer ? Promise.resolve() : loadScriptOnce('js/vocab-trainer.js'); })
+        .catch(function (err) { state.vocabLoadPromise = null; throw err; });
+    }
+    return state.vocabLoadPromise;
+  }
+
+  function getCachedVocabStats() {
+    if (global.SpireVocabTrainer) return global.SpireVocabTrainer.getStats();
+    try {
+      const parsed = JSON.parse(localStorage.getItem('synonym_spire_vocab_v1') || '{}');
+      return { totalWords: 1616, masteredCount: Object.keys((parsed && parsed.mastered) || {}).length };
+    } catch (e) { return { totalWords: 1616, masteredCount: 0 }; }
+  }
+
+  function openVocabTrainer(replaceHistory, initialSubTab) {
     if (UI.cancelPendingAi) UI.cancelPendingAi();
-    Sound.stopSpeech();
-    stopWaveAnim();
-    stopRoundTimer();
-    Arena.detach();
-    state.view = 'vocab';
-    state.combat = null;
+    Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
+    const wantTab = initialSubTab === 'browse' ? 'browse' : 'practice';
+    state.view = 'vocab'; state.combat = null;
     updateTopHud();
-    if (global.SpireVocabTrainer) {
+    syncRoute({ key: 'vocab:' + wantTab, view: 'vocab', subTab: wantTab, hash: wantTab === 'browse' ? '#vocab-browse' : '#vocab' }, Boolean(replaceHistory));
+    const mountNow = function () {
+      if (state.view !== 'vocab' || !global.SpireVocabTrainer) return;
       global.SpireVocabTrainer.mount($('stage'), {
         awardCultivation: function (xp) { awardCultivation(xp, false); },
         showToast: showToast,
         onExit: renderTitle,
-        onSubTabChange: function (tabName) {
-          syncRoute({ key: 'vocab:' + tabName, view: 'vocab', subTab: tabName, hash: tabName === 'browse' ? '#vocab-browse' : '#vocab' }, false);
-        }
+        onSubTabChange: function (tabName) { syncRoute({ key: 'vocab:' + tabName, view: 'vocab', subTab: tabName, hash: tabName === 'browse' ? '#vocab-browse' : '#vocab' }, false); }
       });
-    }
-    syncRoute({ key: 'vocab:practice', view: 'vocab', subTab: 'practice', hash: '#vocab' }, Boolean(replaceHistory));
+      if (wantTab === 'browse' && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab('browse', true);
+      updateBackBar();
+    };
+    if (global.SpireVocabTrainer) { mountNow(); return; }
+    $('stage').innerHTML = '<div class="room-center"><section class="room-sheet"><h2>正在按需载入 1616 核心词库…</h2><p class="room-lead">首次进入听写模块自动加载，后续切换零延迟。</p></section></div>';
+    ensureVocabModules().then(mountNow).catch(function () {
+      if (state.view !== 'vocab') return;
+      $('stage').innerHTML = '<div class="room-center"><section class="room-sheet"><h2>词库加载失败</h2><p class="room-lead">请检查网络后重试。</p><button type="button" class="primary-btn" id="retryVocabLoadBtn">重新加载</button></section></div>';
+      if ($('retryVocabLoadBtn')) $('retryVocabLoadBtn').addEventListener('click', function () { openVocabTrainer(true, wantTab); });
+    });
   }
 
   function startClimbOrResume(forceNew, replaceHistory) {
@@ -402,25 +422,17 @@
   function renderTitle(replaceHistory) {
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
-    Sound.stopSpeech();
-    stopWaveAnim();
-    stopRoundTimer();
-    Arena.detach();
-    state.view = 'title';
-    updateTopHud();
+    Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
+    state.view = 'title'; updateTopHud();
     syncRoute({ key: 'title', view: 'title', hash: '#home' }, Boolean(replaceHistory));
 
-    const meta = Engine.loadMeta();
-    const savedRun = Engine.loadRun();
+    const meta = Engine.loadMeta(), savedRun = Engine.loadRun();
     const hasSaved5 = Boolean(savedRun && savedRun.status === 'map' && Array.isArray(savedRun.map) && savedRun.map.length === 5);
     const rInfo = Engine.getRealmInfo(meta.cultivationXp);
-    const totalAnswered = (meta.listeningTotal || 0) + (meta.readingTotal || 0);
-    const vocabStats = global.SpireVocabTrainer ? global.SpireVocabTrainer.getStats() : { totalWords: 1616, masteredCount: 0 };
-
+    const totalAnswered = (meta.listeningTotal || 0) + (meta.readingTotal || 0), vocabStats = getCachedVocabStats();
     const renderModeBtn = function (m, skillCls) {
       return '<button type="button" class="quick-mode-tile ' + skillCls + '" data-quick-mode="' + m.id + '"><span class="qm-name">' + Engine.escapeHtml(m.name) + '</span><span class="qm-desc">' + Engine.escapeHtml(m.desc) + '</span></button>';
     };
-
     const climbBtnText = hasSaved5 ? ('继续 5 关闯关（第 ' + (savedRun.floor || 1) + '/5 关）') : '开始 5 关闯关';
 
     $('stage').innerHTML =
@@ -447,23 +459,14 @@
 
   /* ==================== Optional API Settings Dialog (Hardened) ==================== */
   function refreshApiUrlWarning() {
-    const warn = $('apiUrlWarn');
-    if (!warn) return;
+    const warn = $('apiUrlWarn'); if (!warn) return;
     const checked = document.querySelector('input[name="protocol"]:checked');
     const proto = checked ? checked.value : 'gemini';
     if (proto === 'antigravity') { warn.hidden = true; return; }
     const check = API.validateBaseUrl($('apiBaseUrlInput').value, proto);
-    if (!check.ok) {
-      warn.hidden = false;
-      warn.className = 'api-url-warn bad';
-      warn.textContent = '⚠ ' + check.error;
-    } else if (!check.trusted) {
-      warn.hidden = false;
-      warn.className = 'api-url-warn';
-      warn.textContent = '⚠ 注意：' + check.host + ' 是自定义第三方接口域名，保存后你的 API Key 将直接发往该地址，请务必确认其可信。';
-    } else {
-      warn.hidden = true;
-    }
+    if (!check.ok) { warn.hidden = false; warn.className = 'api-url-warn bad'; warn.textContent = '⚠ ' + check.error; }
+    else if (!check.trusted) { warn.hidden = false; warn.className = 'api-url-warn'; warn.textContent = '⚠ 注意：' + check.host + ' 是自定义第三方接口域名，保存后你的 API Key 将直接发往该地址，请务必确认其可信。'; }
+    else warn.hidden = true;
   }
 
   function openApiDialog() {

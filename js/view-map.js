@@ -95,8 +95,11 @@
         const isCur = run.currentNodeId === node.id;
         const r = node.type === 'boss' ? 27 : 22;
         const cls = 'map-node' + (isSel ? ' selectable' : '') + (isVis ? ' visited' : '') + (isCur ? ' current' : '');
+        const a11yAttrs = isSel
+          ? (' tabindex="0" role="button" aria-label="' + Engine.escapeHtml('进入第 ' + node.floor + ' 关：' + info.label + '（' + info.desc + '）') + '"')
+          : ' aria-hidden="true"';
 
-        nodesSvg += '<g class="' + cls + '" data-node-id="' + node.id + '">' +
+        nodesSvg += '<g class="' + cls + '" data-node-id="' + node.id + '"' + a11yAttrs + '>' +
           (isSel ? '<circle class="map-node-ring" cx="' + pt.x + '" cy="' + pt.y + '" r="' + (r + 5) + '"/>' : '') +
           '<circle class="map-node-circle" cx="' + pt.x + '" cy="' + pt.y + '" r="' + r + '"/>' +
           UI.getRoomSvgGlyph(node.type, pt.x, pt.y) +
@@ -121,7 +124,7 @@
             '<span class="panel-meta">修为：' + Engine.escapeHtml(rInfo.realm.name) + ' · 待复习错题 ' + meta.nemesisPool.length + ' 题</span>' +
           '</div>' +
           '<div class="spire-map-wrap">' +
-            '<svg class="spire-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="img" aria-label="5 关闯关路线图">' +
+            '<svg class="spire-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="group" aria-label="5 关闯关路线图，可使用键盘 Tab 选择闪烁关卡并按 Enter 进入">' +
               edgesSvg + floorLabelsSvg + nodesSvg +
             '</svg>' +
           '</div>' +
@@ -135,16 +138,31 @@
         '</section>' +
       '</div>';
 
+    let nodeEntered = false;
     document.querySelectorAll('.map-node').forEach(function (g) {
       const nid = g.getAttribute('data-node-id');
       const nodeObj = Engine.getNodeById(run, nid);
-      g.addEventListener('mouseenter', function () {
+      const showHint = function () {
         if (!nodeObj || !$('mapNodeHintLine')) return;
         const info = Engine.ROOM_META[nodeObj.type] || { label: nodeObj.type, desc: '' };
         $('mapNodeHintLine').textContent = '第 ' + nodeObj.floor + ' 关 · ' + info.label + '：' + info.desc;
-      });
+      };
+      g.addEventListener('mouseenter', showHint);
       if (g.classList.contains('selectable')) {
-        g.addEventListener('click', function () { Sound.SFX.click(); enterNode(nid); });
+        g.addEventListener('focus', showHint);
+        const activate = function () {
+          if (nodeEntered) return;
+          nodeEntered = true;
+          Sound.SFX.click();
+          enterNode(nid);
+        };
+        g.addEventListener('click', activate);
+        g.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            activate();
+          }
+        });
       }
     });
 
@@ -163,7 +181,8 @@
   function enterNode(nodeId) {
     const run = state.run;
     const node = Engine.getNodeById(run, nodeId);
-    if (!node) return;
+    const selectable = run ? Engine.getSelectableNodeIds(run) : [];
+    if (!node || !selectable.includes(node.id)) return;
     run.currentNodeId = node.id;
     run.floor = node.floor;
     if (!run.visitedIds.includes(node.id)) run.visitedIds.push(node.id);
@@ -171,7 +190,7 @@
     if (run.floor > meta.bestFloor) { meta.bestFloor = run.floor; Engine.saveMeta(meta); }
     Engine.saveRun(run);
 
-    if (node.type === 'rest') renderRestCamp();
+    if (node.type === 'rest') renderRestCamp(node);
     else UI.startCombat(node);
   }
 
@@ -195,7 +214,11 @@
         '</div>' +
       '</section></div>';
 
+    let proceeding = false;
     $('continueNextStageBtn').addEventListener('click', function () {
+      if (proceeding) return;
+      proceeding = true;
+      $('continueNextStageBtn').disabled = true;
       Sound.SFX.click();
       renderMap();
     });
@@ -205,23 +228,36 @@
     });
   }
 
-  function renderRestCamp() {
+  function renderRestCamp(nodeArg) {
     state.view = 'rest';
     UI.updateTopHud();
     if (UI.syncRoute) UI.syncRoute({ key: 'stage:rest', view: 'stage', hash: '#climb-rest' }, false);
     const run = state.run;
+    const restNode = nodeArg || (run && run.currentNodeId ? Engine.getNodeById(run, run.currentNodeId) : null);
+    const alreadyDone = Boolean(restNode && restNode.resolved);
     const healAmt = Math.round(run.maxHp * 0.5);
 
     $('stage').innerHTML =
       '<div class="room-center"><section class="room-sheet">' +
         '<h2>第 4 关 · 灵泉休整</h2>' +
-        '<p class="room-lead">终极关近在咫尺！在此休整可立即恢复 <strong>' + healAmt + ' 点气血</strong>（当前 ' + run.hp + '/' + run.maxHp + '），并获得 <strong>+25 修为</strong>。</p>' +
+        (alreadyDone
+          ? '<p class="room-lead">本关灵泉休整已完成（当前气血 ' + run.hp + '/' + run.maxHp + '），请直接前往终极关！</p>'
+          : '<p class="room-lead">终极关近在咫尺！在此休整可立即恢复 <strong>' + healAmt + ' 点气血</strong>（当前 ' + run.hp + '/' + run.maxHp + '），并获得 <strong>+25 修为</strong>。</p>') +
         '<div class="title-actions" style="margin-top:18px;">' +
-          '<button type="button" class="primary-btn" id="restHealBtn">休整回血，前往终极关 →</button>' +
+          '<button type="button" class="primary-btn" id="restHealBtn">' + (alreadyDone ? '返回路线图，前往终极关 →' : '休整回血，前往终极关 →') + '</button>' +
         '</div>' +
       '</section></div>';
 
+    let claimed = alreadyDone;
     $('restHealBtn').addEventListener('click', function () {
+      const btn = $('restHealBtn');
+      if (btn) btn.disabled = true;
+      if (claimed || (restNode && restNode.resolved)) {
+        renderMap();
+        return;
+      }
+      claimed = true;
+      if (restNode) restNode.resolved = true;
       run.hp = Math.min(run.maxHp, run.hp + healAmt);
       UI.awardCultivation(25, false);
       Sound.SFX.heal();

@@ -514,6 +514,10 @@
     if (global.SpireTelemetry && typeof global.SpireTelemetry.recordAttemptEvent === 'function') {
       try { global.SpireTelemetry.recordAttemptEvent(logEntry); } catch (e) {}
     }
+    const playerDelta = playerAfter - playerBefore;
+    const bandAfter = skill === 'listening'
+      ? estimateBand(meta.listeningCorrect, meta.listeningTotal, meta.elo.listening)
+      : estimateBand(meta.readingCorrect, meta.readingTotal, meta.elo.reading);
     return {
       attemptId: attemptId,
       playMode: activePlayMode,
@@ -521,7 +525,9 @@
       mode: modeKey,
       playerBefore: playerBefore,
       playerAfter: playerAfter,
-      delta: playerAfter - playerBefore,
+      delta: playerDelta,
+      playerDelta: playerDelta,
+      bandAfter: bandAfter,
       subBefore: subBefore,
       subAfter: subAfter,
       subDelta: subAfter - subBefore,
@@ -735,6 +741,14 @@
     };
   }
 
+  function escapeMdCell(val) {
+    return String(val == null ? '' : val)
+      .replace(/\\/g, '\\\\')
+      .replace(/\|/g, '\\|')
+      .replace(/\r?\n/g, ' ')
+      .trim();
+  }
+
   function exportWeaknessReportMarkdown() {
     const meta = loadMeta();
     const rInfo = getRealmInfo(meta.cultivationXp);
@@ -743,8 +757,8 @@
       '# 词境飞升 · 个人雅思听读弱点诊断报告',
       '',
       '- 生成日期：' + new Date().toISOString().slice(0, 10),
-      '- 当前境界：**' + rInfo.realm.name + '**（累计 ' + rInfo.xp + ' 修为 · 总作答 ' + s.totalAttempts + ' 题）',
-      '- 综合能力：听力 Elo **' + s.listeningElo + '**（' + s.listeningBand + '，均时 ' + s.listeningAvgSec + 's） / 阅读 Elo **' + s.readingElo + '**（' + s.readingBand + '，均时 ' + s.readingAvgSec + 's）',
+      '- 当前境界：**' + escapeMdCell(rInfo.realm.name) + '**（累计 ' + rInfo.xp + ' 修为 · 总作答 ' + s.totalAttempts + ' 题）',
+      '- 综合能力：听力 Elo **' + s.listeningElo + '**（' + escapeMdCell(s.listeningBand) + '，均时 ' + s.listeningAvgSec + 's） / 阅读 Elo **' + s.readingElo + '**（' + escapeMdCell(s.readingBand) + '，均时 ' + s.readingAvgSec + 's）',
       '- 超时作答占比：**' + s.overtimeRate + '%**（又快又准 ' + s.quadrants.fastAccurate + ' / 准但太慢 ' + s.quadrants.slowAccurate + ' / 快而马虎 ' + s.quadrants.fastWrong + ' / 又慢又错 ' + s.quadrants.slowWrong + '）',
       '',
       '## 一、七维子能力画像',
@@ -752,21 +766,21 @@
       '| :--- | :---: | :---: | :---: | :---: |'
     ];
     s.subskills.forEach(function (sub) {
-      lines.push('| ' + sub.label + ' | ' + sub.elo + ' | ' + (sub.attempts ? (sub.accuracy + '%') : '待测') + ' | ' + (sub.attempts ? (sub.avgSec + 's / ' + sub.targetSec + 's') : ('- / ' + sub.targetSec + 's')) + ' | ' + sub.attempts + ' |');
+      lines.push('| ' + escapeMdCell(sub.label) + ' | ' + sub.elo + ' | ' + (sub.attempts ? (sub.accuracy + '%') : '待测') + ' | ' + (sub.attempts ? (sub.avgSec + 's / ' + sub.targetSec + 's') : ('- / ' + sub.targetSec + 's')) + ' | ' + sub.attempts + ' |');
     });
     lines.push('', '## 二、认知负荷 A/B 模式对照', '| 模式 | 样本量 | 正确率 | 均时 | 超时率 |', '| :--- | :---: | :---: | :---: | :---: |');
     [s.abComparison.roguelike, s.abComparison.focus].forEach(function (c) {
-      lines.push('| ' + c.label + ' | ' + c.count + ' | ' + (c.count ? (c.accuracy + '%') : '-') + ' | ' + (c.count ? (c.avgSec + 's') : '-') + ' | ' + (c.count ? (c.overtimeRate + '%') : '-') + ' |');
+      lines.push('| ' + escapeMdCell(c.label) + ' | ' + c.count + ' | ' + (c.count ? (c.accuracy + '%') : '-') + ' | ' + (c.count ? (c.avgSec + 's') : '-') + ' | ' + (c.count ? (c.overtimeRate + '%') : '-') + ' |');
     });
     lines.push('', '## 三、元认知错因归因与靶向处方');
-    lines.push('> ' + s.errorReport.summaryText, '');
+    lines.push('> ' + String(s.errorReport.summaryText || '').replace(/\r?\n/g, ' '), '');
     if (s.errorReport.ranking.length) {
       lines.push('| 错因标签 | 次数 | 占比 | 靶向改进建议 |', '| :--- | :---: | :---: | :--- |');
       s.errorReport.ranking.forEach(function (rk) {
-        lines.push('| ' + rk.label + ' | ' + rk.count + ' | ' + rk.sharePct + '% | ' + rk.advice + ' |');
+        lines.push('| ' + escapeMdCell(rk.label) + ' | ' + rk.count + ' | ' + rk.sharePct + '% | ' + escapeMdCell(rk.advice) + ' |');
       });
     }
-    lines.push('', '> 智能综合诊断：' + s.diagnosis);
+    lines.push('', '> 智能综合诊断：' + String(s.diagnosis || '').replace(/\r?\n/g, ' '));
     return lines.join('\n');
   }
 
@@ -788,7 +802,11 @@
 
   function exportAttemptLogCsv() {
     const meta = loadMeta();
-    const esc = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    const esc = function (v) {
+      let s = String(v == null ? '' : v);
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    };
     const header = ['timestamp', 'attemptId', 'runId', 'floor', 'playMode', 'mode', 'skill', 'itemId', 'sourceTag', 'correct', 'timeMs', 'targetSec', 'overtime', 'overtimeShield', 'usedHint', 'errorTag', 'playerEloBefore', 'playerEloAfter', 'subEloAfter', 'itemEloBefore', 'itemEloAfter', 'userAnswer', 'correctAnswer'];
     const rows = [header.join(',')];
     (meta.attemptLog || []).forEach(function (r) {
@@ -1361,8 +1379,8 @@
       lines.push('| 试炼 | 陷阱/考点 | 误答 | 正确答案 | 剩余斩杀 |');
       lines.push('| :--- | :--- | :--- | :--- | :---: |');
       meta.nemesisPool.forEach(function (m) {
-        const ml = (ROOM_META[m.mode] && ROOM_META[m.mode].label) || m.mode;
-        lines.push(`| ${ml} | ${m.trap || m.label} | ${m.lastUserAnswer || '-'} | **${m.correctAnswer}** | ${m.hitsRemaining} |`);
+        const ml = escapeMdCell((ROOM_META[m.mode] && ROOM_META[m.mode].label) || m.mode);
+        lines.push('| ' + ml + ' | ' + escapeMdCell(m.trap || m.label) + ' | ' + escapeMdCell(m.lastUserAnswer || '-') + ' | **' + escapeMdCell(m.correctAnswer) + '** | ' + m.hitsRemaining + ' |');
       });
       lines.push('');
     }
@@ -1370,7 +1388,9 @@
       lines.push('### 同义真经（听阅替换）');
       lines.push('| 题干关键词 | 原文 / 音频替换表达 | 话题 |');
       lines.push('| :--- | :--- | :--- |');
-      meta.paraphraseArchive.slice(0, 30).forEach(function (p) { lines.push(`| ${p.stem} | ${p.match} | ${p.topic} |`); });
+      meta.paraphraseArchive.slice(0, 30).forEach(function (p) {
+        lines.push('| ' + escapeMdCell(p.stem) + ' | ' + escapeMdCell(p.match) + ' | ' + escapeMdCell(p.topic) + ' |');
+      });
     }
     return lines.join('\n');
   }

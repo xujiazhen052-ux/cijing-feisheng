@@ -65,6 +65,8 @@
       usedHintThisRound: false,
       intent: null,
       turnResolved: false,
+      advancing: false,
+      victoryHandled: false,
       feedback: null,
       loadingAi: false,
       usedSlowThisTurn: false,
@@ -115,6 +117,8 @@
       usedHintThisRound: false,
       intent: Engine.computeEnemyIntent(enemy, 0),
       turnResolved: false,
+      advancing: false,
+      victoryHandled: false,
       feedback: null,
       loadingAi: false,
       usedSlowThisTurn: false,
@@ -246,7 +250,7 @@
       }
     }
 
-    c.turnResolved = false; c.feedback = null; c.usedSlowThisTurn = false;
+    c.turnResolved = false; c.advancing = false; c.feedback = null; c.usedSlowThisTurn = false;
     c.usedHintThisRound = false; c.forceTtsFallback = false;
     c.speakingLineIdx = -1; c.turnSignalFlashed = false;
     c.pinnedSentenceIdx = null; c.lensHintIdx = null; c.lensHintPara = null; c.lensHintNote = '';
@@ -495,7 +499,8 @@
   function handleCombatAdvance() {
     const run = state.run;
     const c = state.combat;
-    if (!c) return;
+    if (!c || c.advancing) return;
+    c.advancing = true;
 
     if (!c.isQuickPractice) {
       if (run.hp <= 0) { finishRun(false); return; }
@@ -507,31 +512,34 @@
     }
 
     if (c.mode === 'reading_tfng' && c.item && !c.item.isNemesisRevenge && c.subIndex + 1 < c.item.claims.length) {
-      c.subIndex += 1; c.turnResolved = false; c.feedback = null; c.pinnedSentenceIdx = null; c.lensHintIdx = null; c.lensHintNote = ''; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
+      c.subIndex += 1; c.turnResolved = false; c.advancing = false; c.feedback = null; c.pinnedSentenceIdx = null; c.lensHintIdx = null; c.lensHintNote = ''; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
       UI.startRoundTimer(); syncArena(); renderCombatBody(); return;
     }
     if (c.mode === 'listening_map' && c.item && !c.item.isNemesisRevenge && c.subIndex + 1 < c.item.missions.length) {
-      c.subIndex += 1; c.turnResolved = false; c.feedback = null; c.eliminatedPins = []; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
+      c.subIndex += 1; c.turnResolved = false; c.advancing = false; c.feedback = null; c.eliminatedPins = []; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
       UI.startRoundTimer(); syncArena(); renderCombatBody();
       setTimeout(function () { playCurrentCombatAudio(0.96); }, 220);
       return;
     }
     if (c.mode === 'reading_summary' && c.item && !c.item.isNemesisRevenge && c.subIndex + 1 < (c.item.tasks || []).length) {
-      c.subIndex += 1; c.turnResolved = false; c.feedback = null; c.lensHintPara = null; c.lensHintNote = ''; c.eliminatedOptions = []; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
+      c.subIndex += 1; c.turnResolved = false; c.advancing = false; c.feedback = null; c.lensHintPara = null; c.lensHintNote = ''; c.eliminatedOptions = []; c.aiDiagnosisText = ''; c.usedHintThisRound = false;
       UI.startRoundTimer(); syncArena(); renderCombatBody(); return;
     }
     loadNextRoundItem(false);
   }
 
   function handleCombatVictory() {
+    const run = state.run;
+    const c = state.combat;
+    if (!c || c.victoryHandled) return;
+    c.victoryHandled = true;
+
     Sound.stopSpeech();
     UI.stopWaveAnim();
     UI.stopRoundTimer();
     Arena.detach();
     Sound.SFX.victory();
 
-    const run = state.run;
-    const c = state.combat;
     run.runStats.roomsCleared += 1;
 
     const clearXp = c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26);
@@ -555,6 +563,10 @@
   }
 
   function finishRun(isVictory) {
+    const run = state.run;
+    if (!run || run.status === 'victory' || run.status === 'defeat') return;
+    run.status = isVictory ? 'victory' : 'defeat';
+
     Sound.stopSpeech();
     UI.stopWaveAnim();
     UI.stopRoundTimer();
@@ -562,8 +574,6 @@
     if (isVictory) Sound.SFX.breakthrough();
     else Sound.SFX.defeat();
 
-    const run = state.run;
-    run.status = isVictory ? 'victory' : 'defeat';
     const meta = Engine.loadMeta();
     if (isVictory) meta.victories += 1;
     Engine.saveMeta(meta);
@@ -706,7 +716,8 @@
       if (c.eliminatedPins.includes(pin.id)) return '';
       let cls = 'tmap-pin';
       if (c.turnResolved) { if (pin.id === mission.correctPin) cls += ' pin-correct'; else if (c.feedback && c.feedback.pickedPin === pin.id) cls += ' pin-wrong'; }
-      return '<g class="' + cls + '" data-map-pin="' + pin.id + '"><circle cx="' + pin.x + '" cy="' + pin.y + '" r="17"/><text x="' + pin.x + '" y="' + pin.y + '">' + pin.id + '</text></g>';
+      const a11yAttrs = c.turnResolved ? '' : (' tabindex="0" role="button" aria-label="选择地图坐标 ' + Engine.escapeHtml(pin.id) + '"');
+      return '<g class="' + cls + '" data-map-pin="' + pin.id + '"' + a11yAttrs + '><circle cx="' + pin.x + '" cy="' + pin.y + '" r="17"/><text x="' + pin.x + '" y="' + pin.y + '">' + pin.id + '</text></g>';
     }).join('');
     const compassSvg = '<g transform="translate(508,42)"><circle r="22" fill="#ffffff" stroke="rgba(20,143,119,0.45)" stroke-width="1.5"/><text x="0" y="-10" fill="#148f77" font-size="11" font-weight="800" text-anchor="middle">N</text><text x="0" y="16" fill="#4d6c66" font-size="10" text-anchor="middle">S</text><text x="-13" y="4" fill="#4d6c66" font-size="10" text-anchor="middle">W</text><text x="13" y="4" fill="#4d6c66" font-size="10" text-anchor="middle">E</text></g>';
 
@@ -715,7 +726,7 @@
     return '<section class="encounter-desk">' +
       '<div class="encounter-head"><h2>听力地图 · ' + Engine.escapeHtml(item.title) + tagBadge + nemBadge + '</h2><div class="encounter-meta-right">' + UI.renderTimerPillHtml(c.mode) + '<span class="encounter-sub">目标地点：' + Engine.escapeHtml(mission.target) + '（' + (c.subIndex + 1) + '/' + item.missions.length + '）</span></div></div>' +
       '<div class="map-room-grid">' +
-        '<svg class="tactical-map-svg" viewBox="0 0 560 320">' + roadsSvg + landmarksSvg + pinsSvg + compassSvg + '</svg>' +
+        '<svg class="tactical-map-svg" viewBox="0 0 560 320" role="group" aria-label="听力平面地图，可使用键盘 Tab 选择字母坐标">' + roadsSvg + landmarksSvg + pinsSvg + compassSvg + '</svg>' +
         '<div><div class="audio-console"><button type="button" class="primary-btn" id="playAudioBtn">▶ 播放方位指引</button><button type="button" class="ghost-btn" id="slowAudioBtn">0.80× 慢放</button><canvas id="combatWaveCanvas" class="wave-canvas"></canvas></div>' +
         '<p class="question-stem">听方位描述，在左侧地图点击 <strong>' + Engine.escapeHtml(mission.target) + '</strong> 的字母坐标。</p>' +
         (c.turnResolved ? '<p class="muted-note" style="margin-top:8px;">听力原文：' + Engine.escapeHtml(mission.spoken) + '</p>' : '') +
@@ -1012,7 +1023,13 @@
     });
     document.querySelectorAll('[data-distractor-opt]').forEach(function (btn) { btn.addEventListener('click', function () { submitDistractor(Number(btn.getAttribute('data-distractor-opt'))); }); });
     document.querySelectorAll('[data-heading-opt]').forEach(function (btn) { btn.addEventListener('click', function () { submitHeading(Number(btn.getAttribute('data-heading-opt'))); }); });
-    document.querySelectorAll('[data-map-pin]').forEach(function (pin) { pin.addEventListener('click', function () { if (!c.turnResolved) submitMapPin(pin.getAttribute('data-map-pin')); }); });
+    document.querySelectorAll('[data-map-pin]').forEach(function (pin) {
+      const activatePin = function () { if (!c.turnResolved) submitMapPin(pin.getAttribute('data-map-pin')); };
+      pin.addEventListener('click', activatePin);
+      pin.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activatePin(); }
+      });
+    });
     document.querySelectorAll('[data-pin-sent]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (c.turnResolved) return;
@@ -1048,7 +1065,10 @@
   }
 
   function submitDictation(userVal) {
-    const c = state.combat; const item = c.item; Sound.stopSpeech();
+    const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
+    c.turnResolved = true;
+    const item = c.item; Sound.stopSpeech();
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const ok = Engine.checkDictationAnswer(userVal, item.answers);
     const eloRes = Engine.recordAttempt(state.run, {
@@ -1060,7 +1080,6 @@
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
-    c.turnResolved = true;
     if (ok) {
       const cleanCrit = !c.usedSlowThisTurn && !eloRes.overtime;
       const res = dealDamageToEnemy(20, { isCrit: cleanCrit, itemId: item.id });
@@ -1074,7 +1093,10 @@
   }
 
   function submitDistractor(pickedIdx) {
-    const c = state.combat; const item = c.item; Sound.stopSpeech();
+    const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
+    c.turnResolved = true;
+    const item = c.item; Sound.stopSpeech();
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const ok = pickedIdx === item.correctIndex;
     const eloRes = Engine.recordAttempt(state.run, {
@@ -1086,7 +1108,6 @@
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
-    c.turnResolved = true;
     if (ok) {
       const res = dealDamageToEnemy(20, { isCrit: c.blindMode, itemId: item.id });
       c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, res, c.blindMode ? '盲听暴击' : ''), bodyHtml: '转折信号：<strong>' + Engine.escapeHtml(item.turnSignalWord) + '</strong> · ' + Engine.escapeHtml(item.trapExplanation), paraphraseText: paraText };
@@ -1099,7 +1120,10 @@
   }
 
   function submitHeading(pickedIdx) {
-    const c = state.combat; const item = c.item;
+    const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
+    c.turnResolved = true;
+    const item = c.item;
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const ok = pickedIdx === item.correctIndex;
     const eloRes = Engine.recordAttempt(state.run, {
@@ -1111,7 +1135,6 @@
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
-    c.turnResolved = true;
     if (ok) {
       const res = dealDamageToEnemy(20, { isCrit: !eloRes.overtime, itemId: item.id });
       c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, res, ''), bodyHtml: Engine.escapeHtml(item.explanation), paraphraseText: paraText };
@@ -1124,7 +1147,10 @@
   }
 
   function submitMapPin(pinId) {
-    const c = state.combat; const mission = c.item.missions[c.subIndex] || c.item.missions[0]; Sound.stopSpeech();
+    const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
+    c.turnResolved = true;
+    const mission = c.item.missions[c.subIndex] || c.item.missions[0]; Sound.stopSpeech();
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const ok = pinId === mission.correctPin;
     const exactItemKey = c.item.id + '#' + c.subIndex;
@@ -1135,7 +1161,6 @@
       usedHint: c.usedHintThisRound || c.dictationHintRevealed,
       userAnswer: '坐标 ' + pinId, correctAnswer: '坐标 ' + mission.correctPin
     });
-    c.turnResolved = true;
     if (ok) {
       const res = dealDamageToEnemy(20, { isCrit: !c.usedSlowThisTurn && !eloRes.overtime, itemId: exactItemKey });
       c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: mission.analysis || null, pickedPin: pinId, title: okHeadline(c, res, ''), bodyHtml: Engine.escapeHtml(mission.explanation) + '<br><span class="muted-note">路径关键词：' + Engine.escapeHtml(mission.keywords) + '</span>' };
@@ -1149,9 +1174,11 @@
 
   function submitSummary(userChoice) {
     const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
     const item = c.item;
     const task = (item.tasks || [])[c.subIndex] || (item.tasks || [])[0];
     if (!task) return;
+    c.turnResolved = true;
 
     const timeMs = UI.getRoundElapsedMs();
     UI.stopRoundTimer();
@@ -1193,7 +1220,6 @@
       paraText = task.stemTerm + ' ↔ ' + task.passageTerm;
     }
 
-    c.turnResolved = true;
     if (ok) {
       const res = dealDamageToEnemy(20, { isCrit: !eloRes.overtime && !c.usedHintThisRound, itemId: exactItemKey });
       c.feedback = {
@@ -1235,7 +1261,10 @@
   }
 
   function submitTfng(verdict) {
-    const c = state.combat; const claim = c.item.claims[c.subIndex] || c.item.claims[0]; Sound.SFX.stamp();
+    const c = state.combat;
+    if (!c || !c.item || c.turnResolved || c.loadingAi) return;
+    c.turnResolved = true;
+    const claim = c.item.claims[c.subIndex] || c.item.claims[0]; Sound.SFX.stamp();
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const ok = verdict === claim.verdict;
     const exactItemKey = c.item.id + '#' + c.subIndex;
@@ -1248,7 +1277,6 @@
     });
     let paraText = '';
     if (claim.stemTerm && claim.passageTerm && claim.verdict !== 'NOT GIVEN') { Engine.recordParaphrase(claim.stemTerm, claim.passageTerm, c.item.topic); paraText = claim.stemTerm + ' ↔ ' + claim.passageTerm; }
-    c.turnResolved = true;
     if (ok) {
       const evidenceHit = Boolean(claim.evidenceIdx && c.pinnedSentenceIdx === claim.evidenceIdx);
       const res = dealDamageToEnemy(20, { isCrit: evidenceHit, itemId: exactItemKey });
@@ -1262,8 +1290,8 @@
   }
 
   function selectSynonymSide(side, idx) {
-    const c = state.combat; const s = c.synonymState;
-    if (!s || c.turnResolved) return;
+    const c = state.combat; const s = c && c.synonymState;
+    if (!c || !s || c.turnResolved || c.loadingAi || s.matchedIds.includes(idx)) return;
     Sound.SFX.click(); s.wrongFlash = null;
     if (side === 'left') s.selectedLeft = (s.selectedLeft === idx) ? null : idx;
     else s.selectedRight = (s.selectedRight === idx) ? null : idx;
@@ -1293,9 +1321,11 @@
   }
 
   function completeSynonymSweep() {
-    const c = state.combat; const s = c.synonymState;
-    const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
+    const c = state.combat;
+    if (!c || c.turnResolved) return;
     c.turnResolved = true;
+    const s = c.synonymState;
+    const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const allMatched = Boolean(s && s.matchedIds.length >= s.pairs.length);
     const cleanSweep = Boolean(s && s.mistakes === 0 && allMatched);
     let eloRes = null;
