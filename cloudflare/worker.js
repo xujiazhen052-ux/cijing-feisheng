@@ -1,15 +1,52 @@
 /**
  * 《词境飞升》Cloudflare Worker + Static Assets + D1 Telemetry Backend
+ * Security parity with Supabase RPCs:
+ *   - Per-browser participant_token SHA-256 ownership binding (prevents spoofing/overwriting)
+ *   - Strict participant_id (4-12 Base32), attempt_id, study_cohort, mode & error_tag whitelists
+ *   - Server-derived skill, target_sec, overtime & Elo step sanity bounds (<= 40, directional)
+ *   - Rate limiting (200 new users/hr, 30 attempts/min/user, 2000 attempts/user cap)
+ *   - Self-service erasure: POST /api/telemetry/delete-participant (scrubs rows & revokes ID)
+ *   - Header-only admin export (X-Admin-Key) with CSV formula neutralization
+ *   - Strict Content-Security-Policy on static assets
  *
  * Routes:
- *   POST /api/telemetry/attempt    - Record one attempt row (idempotent upsert)
- *   POST /api/telemetry/error-tag  - Attach 1-second metacognitive error tag
- *   GET  /api/telemetry/stats      - Protected JSON summary (requires ADMIN_EXPORT_KEY)
- *   GET  /api/telemetry/export     - Protected UTF-8 BOM CSV export (requires ADMIN_EXPORT_KEY)
- *   *                              - Serve static files from ../public via env.ASSETS
+ *   POST /api/telemetry/attempt            - Record one attempt row (token-bound, idempotent)
+ *   POST /api/telemetry/error-tag          - Attach 1-second metacognitive error tag (token-bound)
+ *   POST /api/telemetry/delete-participant - Self-service cloud data erasure (token-bound)
+ *   GET  /api/telemetry/stats              - Protected JSON summary (X-Admin-Key header only)
+ *   GET  /api/telemetry/export             - Protected UTF-8 BOM CSV export (X-Admin-Key header only)
+ *   *                                      - Serve static files from ../public via env.ASSETS
  */
 
 const MAX_BODY_BYTES = 8192;
+
+const STATIC_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob: data:",
+  "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'"
+].join('; ');
+
+const ALLOWED_MODES = {
+  listening_dictation: 25,
+  listening_distractor: 30,
+  listening_map: 30,
+  reading_tfng: 45,
+  reading_synonym: 40,
+  reading_heading: 55,
+  reading_summary: 50
+};
+
+const ALLOWED_ERROR_TAGS = new Set([
+  '', 'miss_turn', 'spell_plural', 'speed_blur', 'trap_bait', 'direction_lost',
+  'over_infer_ng', 'synonym_gap', 'locate_miss', 'detail_trap', 'time_rush', 'vocab_unknown'
+]);
 
 function clampStr(val, maxLen) {
   return String(val == null ? '' : val).trim().slice(0, maxLen);
@@ -32,6 +69,14 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map(function (b) {
+    return b.toString(16).padStart(2, '0');
+  }).join('');
+}
+
 function corsHeaders(request, env) {
   const headers = {
     'X-Content-Type-Options': 'nosniff',
@@ -52,7 +97,10 @@ function corsHeaders(request, env) {
 function jsonRes(body, status, request, env) {
   return new Response(JSON.stringify(body), {
     status: status,
-    headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, corsHeaders(request, env))
+    headers: Object.assign({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    }, corsHeaders(request, env))
   });
 }
 
@@ -78,20 +126,55 @@ function csvCell(val) {
   return '"' + s.replace(/"/g, '""') + '"';
 }
 
-const ALLOWED_MODES = {
-  listening_dictation: 25,
-  listening_distractor: 30,
-  listening_map: 30,
-  reading_tfng: 45,
-  reading_synonym: 40,
-  reading_heading: 55,
-  reading_summary: 50
-};
+function clampTimestampIso(rawTs) {
+  const now = Date.now();
+  const parsed = rawTs ? Date.parse(String(rawTs)) : NaN;
+  if (!Number.isFinite(parsed)) return new Date(now).toISOString();
+  if (parsed < now - 7 * 86400 * 1000 || parsed > now + 10 * 60 * 1000) {
+    return new Date(now).toISOString();
+  }
+  return new Date(parsed).toISOString();
+}
 
-const ALLOWED_ERROR_TAGS = new Set([
-  '', 'miss_turn', 'spell_plural', 'speed_blur', 'trap_bait', 'direction_lost',
-  'over_infer_ng', 'synonym_gap', 'locate_miss', 'detail_trap', 'time_rush', 'vocab_unknown'
-]);
+async function verifyOrRegisterParticipant(env, participantId, token, allowRegister) {
+  if (!/^S-[23456789A-HJ-NP-Z]{4,12}$/.test(participantId)) {
+    return { ok: false, status: 400, error: 'Invalid participant_id format' };
+  }
+  if (!token || token.length < 16 || token.length > 128) {
+    return { ok: false, status: 400, error: 'Valid participant_token (16-128 chars) is required' };
+  }
+
+  const tokenHash = await sha256Hex(token);
+  let row = await env.DB.prepare(
+    'SELECT token_hash, revoked FROM spire_participants WHERE participant_id = ?1'
+  ).bind(participantId).first();
+
+  if (!row) {
+    if (!allowRegister) {
+      return { ok: false, status: 404, notFound: true, error: 'Participant not found' };
+    }
+    const hourly = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM spire_participants WHERE created_at > datetime('now', '-1 hour')"
+    ).first();
+    if (Number(hourly && hourly.cnt) >= 200) {
+      return { ok: false, status: 429, error: 'New participant rate limit exceeded' };
+    }
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO spire_participants (participant_id, token_hash, revoked) VALUES (?1, ?2, 0)'
+    ).bind(participantId, tokenHash).run();
+    row = await env.DB.prepare(
+      'SELECT token_hash, revoked FROM spire_participants WHERE participant_id = ?1'
+    ).bind(participantId).first();
+  }
+
+  if (!row || !timingSafeEqual(row.token_hash, tokenHash)) {
+    return { ok: false, status: 403, error: 'Participant ownership mismatch' };
+  }
+  if (Number(row.revoked) === 1) {
+    return { ok: false, status: 403, error: 'Participant data was erased' };
+  }
+  return { ok: true, tokenHash: tokenHash };
+}
 
 async function handleAttempt(request, env) {
   let body;
@@ -103,10 +186,11 @@ async function handleAttempt(request, env) {
 
   const attemptId = clampStr(body.attempt_id, 80);
   const participantId = clampStr(body.participant_id, 32);
+  const participantToken = clampStr(body.participant_token, 128);
   const mode = clampStr(body.mode, 32);
   const errorTag = clampStr(body.error_tag, 40);
-  if (!/^[A-Za-z0-9_.:#-]{4,80}$/.test(attemptId) || !/^S-[23456789A-HJ-NP-Z]{4,12}$/.test(participantId)) {
-    return jsonRes({ error: 'Invalid attempt_id or participant_id format' }, 400, request, env);
+  if (!/^[A-Za-z0-9_.:#-]{4,80}$/.test(attemptId)) {
+    return jsonRes({ error: 'Invalid attempt_id format' }, 400, request, env);
   }
   if (!Object.prototype.hasOwnProperty.call(ALLOWED_MODES, mode)) {
     return jsonRes({ error: 'Invalid mode' }, 400, request, env);
@@ -115,6 +199,37 @@ async function handleAttempt(request, env) {
     return jsonRes({ error: 'Invalid error_tag' }, 400, request, env);
   }
 
+  const auth = await verifyOrRegisterParticipant(env, participantId, participantToken, true);
+  if (!auth.ok) {
+    return jsonRes({ error: auth.error }, auth.status, request, env);
+  }
+
+  // Idempotency & attempt_id ownership check
+  const existing = await env.DB.prepare(
+    'SELECT participant_id, deleted_at FROM spire_attempts WHERE attempt_id = ?1'
+  ).bind(attemptId).first();
+  if (existing) {
+    if (existing.participant_id !== participantId || existing.deleted_at !== null) {
+      return jsonRes({ error: 'attempt_id ownership conflict' }, 409, request, env);
+    }
+  } else {
+    // Burst rate limit (30/min) & per-participant quota (2000 rows)
+    const burst = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM spire_attempts WHERE participant_id = ?1 AND created_at > datetime('now', '-1 minute')"
+    ).bind(participantId).first();
+    if (Number(burst && burst.cnt) >= 30) {
+      return jsonRes({ error: 'Rate limit exceeded' }, 429, request, env);
+    }
+    const total = await env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM spire_attempts WHERE participant_id = ?1'
+    ).bind(participantId).first();
+    if (Number(total && total.cnt) >= 2000) {
+      return jsonRes({ error: 'Participant quota exceeded' }, 429, request, env);
+    }
+  }
+
+  const rawCohort = clampStr(body.study_cohort || '2026-ielts-ab', 48);
+  const studyCohort = /^[A-Za-z0-9._-]{1,48}$/.test(rawCohort) ? rawCohort : '2026-ielts-ab';
   const playMode = body.play_mode === 'focus' ? 'focus' : 'roguelike';
   const skill = mode.startsWith('listening_') ? 'listening' : 'reading';
   const targetSec = ALLOWED_MODES[mode];
@@ -149,13 +264,14 @@ async function handleAttempt(request, env) {
       error_tag = CASE WHEN excluded.error_tag <> '' THEN excluded.error_tag ELSE spire_attempts.error_tag END,
       updated_at = datetime('now')
     WHERE spire_attempts.participant_id = excluded.participant_id
+      AND spire_attempts.deleted_at IS NULL
   `).bind(
     attemptId,
-    clampStr(body.study_cohort || '2026-ielts-ab', 48),
+    studyCohort,
     participantId,
     clampStr(body.participant_alias, 32),
     (body.assigned_group === 'focus' || body.assigned_group === 'roguelike') ? body.assigned_group : '',
-    clampStr(body.ts || new Date().toISOString(), 40),
+    clampTimestampIso(body.ts),
     clampStr(body.run_id, 64),
     clampInt(body.floor, 0, 10, 0),
     playMode,
@@ -188,18 +304,59 @@ async function handleErrorTag(request, env) {
   }
   const attemptId = clampStr(body.attempt_id, 80);
   const participantId = clampStr(body.participant_id, 32);
+  const participantToken = clampStr(body.participant_token, 128);
   const errorTag = clampStr(body.error_tag, 40);
-  if (!attemptId || !participantId || !errorTag) {
-    return jsonRes({ error: 'attempt_id, participant_id, and error_tag are required' }, 400, request, env);
+  if (!attemptId || !errorTag || !ALLOWED_ERROR_TAGS.has(errorTag)) {
+    return jsonRes({ error: 'Valid attempt_id and error_tag are required' }, 400, request, env);
+  }
+
+  const auth = await verifyOrRegisterParticipant(env, participantId, participantToken, false);
+  if (!auth.ok) {
+    return jsonRes({ error: auth.error }, auth.status, request, env);
   }
 
   await env.DB.prepare(`
     UPDATE spire_attempts
     SET error_tag = ?1, updated_at = datetime('now')
-    WHERE attempt_id = ?2 AND participant_id = ?3
+    WHERE attempt_id = ?2 AND participant_id = ?3 AND deleted_at IS NULL
   `).bind(errorTag, attemptId, participantId).run();
 
   return jsonRes({ ok: true }, 200, request, env);
+}
+
+async function handleDeleteParticipant(request, env) {
+  let body;
+  try {
+    body = await readJsonBody(request);
+  } catch (err) {
+    return jsonRes({ error: err.message || 'Invalid JSON' }, 400, request, env);
+  }
+  const participantId = clampStr(body.participant_id, 32);
+  const participantToken = clampStr(body.participant_token, 128);
+  const auth = await verifyOrRegisterParticipant(env, participantId, participantToken, false);
+  if (!auth.ok) {
+    if (auth.notFound) return jsonRes({ ok: true, deleted: 0 }, 200, request, env);
+    return jsonRes({ error: auth.error }, auth.status, request, env);
+  }
+
+  const upd = await env.DB.prepare(`
+    UPDATE spire_attempts
+    SET deleted_at = datetime('now'),
+        participant_alias = '',
+        run_id = '',
+        item_id = '',
+        source_tag = '',
+        error_tag = '',
+        updated_at = datetime('now')
+    WHERE participant_id = ?1 AND deleted_at IS NULL
+  `).bind(participantId).run();
+
+  await env.DB.prepare(
+    'UPDATE spire_participants SET revoked = 1 WHERE participant_id = ?1'
+  ).bind(participantId).run();
+
+  const deleted = Number(upd && upd.meta && upd.meta.changes) || 0;
+  return jsonRes({ ok: true, deleted: deleted }, 200, request, env);
 }
 
 async function handleStats(request, url, env) {
@@ -215,6 +372,7 @@ async function handleStats(request, url, env) {
            ROUND(100.0 * AVG(overtime), 1) AS overtime_pct,
            ROUND(AVG(player_elo_after), 1) AS avg_elo
     FROM spire_attempts
+    WHERE deleted_at IS NULL
     GROUP BY study_cohort, play_mode
     ORDER BY study_cohort, play_mode
   `).all();
@@ -222,21 +380,15 @@ async function handleStats(request, url, env) {
   const tagRows = await env.DB.prepare(`
     SELECT study_cohort, error_tag, COUNT(*) AS tag_count
     FROM spire_attempts
-    WHERE error_tag <> ''
+    WHERE deleted_at IS NULL AND error_tag <> ''
     GROUP BY study_cohort, error_tag
     ORDER BY study_cohort, tag_count DESC
   `).all();
 
-  return new Response(JSON.stringify({
+  return jsonRes({
     abComparison: abRows.results || [],
     errorTags: tagRows.results || []
-  }), {
-    status: 200,
-    headers: Object.assign({
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
-    }, corsHeaders(request, env))
-  });
+  }, 200, request, env);
 }
 
 async function handleExport(request, url, env) {
@@ -245,8 +397,8 @@ async function handleExport(request, url, env) {
   }
   const cohort = clampStr(url.searchParams.get('cohort'), 48);
   const stmt = cohort
-    ? env.DB.prepare('SELECT * FROM spire_attempts WHERE study_cohort = ?1 ORDER BY ts ASC').bind(cohort)
-    : env.DB.prepare('SELECT * FROM spire_attempts ORDER BY ts ASC');
+    ? env.DB.prepare('SELECT * FROM spire_attempts WHERE deleted_at IS NULL AND study_cohort = ?1 ORDER BY ts ASC').bind(cohort)
+    : env.DB.prepare('SELECT * FROM spire_attempts WHERE deleted_at IS NULL ORDER BY ts ASC');
   const res = await stmt.all();
   const rows = res.results || [];
 
@@ -292,6 +444,9 @@ export default {
       if (url.pathname === '/api/telemetry/error-tag' && request.method === 'POST') {
         return handleErrorTag(request, env);
       }
+      if (url.pathname === '/api/telemetry/delete-participant' && request.method === 'POST') {
+        return handleDeleteParticipant(request, env);
+      }
       if (url.pathname === '/api/telemetry/stats' && request.method === 'GET') {
         return handleStats(request, url, env);
       }
@@ -301,11 +456,13 @@ export default {
       return jsonRes({ error: 'Not found' }, 404, request, env);
     }
 
-    // Serve static public web app
+    // Serve static public web app with strict CSP & security headers
     const assetRes = await env.ASSETS.fetch(request);
     const out = new Response(assetRes.body, assetRes);
     out.headers.set('X-Content-Type-Options', 'nosniff');
+    out.headers.set('X-Frame-Options', 'SAMEORIGIN');
     out.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    out.headers.set('Content-Security-Policy', STATIC_CSP);
     return out;
   }
 };
