@@ -2606,8 +2606,110 @@ code {
   color: #ffffff;
 }
 
+/* ==================== Unified Sticky Back Bar & Breadcrumbs ==================== */
+.subnav-back-bar {
+  position: sticky;
+  top: 58px;
+  z-index: 35;
+  background: rgba(247, 251, 249, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+
+.subnav-back-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 8px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.subnav-back-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.global-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 13px 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 143, 119, 0.32);
+  background: #ffffff;
+  color: var(--jade-deep);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.global-back-btn:hover {
+  background: var(--jade-soft);
+  border-color: var(--jade);
+  transform: translateX(-2px);
+}
+
+.global-back-btn .back-arrow {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.subnav-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.84rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.crumb-link {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.crumb-link:hover {
+  color: var(--jade-deep);
+  background: rgba(20, 143, 119, 0.08);
+}
+
+.crumb-sep {
+  color: rgba(77, 108, 102, 0.48);
+  user-select: none;
+}
+
+.crumb-current {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.subnav-shortcut-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ==================== Responsive ==================== */
 @media (max-width: 1020px) {
+  .subnav-back-bar { position: static; }
+  .subnav-back-inner { padding: 8px 12px; }
+  .subnav-shortcut-hint { display: none; }
   .diag-charts-grid, .ab-cohort-grid, .error-rank-list, .playmode-pills, .home-feature-row { grid-template-columns: 1fr; }
   .quick-mode-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quick-mode-grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
