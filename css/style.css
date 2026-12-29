@@ -523,7 +523,11 @@ code {
 }
 
 .map-node.selectable .map-node-circle { fill: #ffffff; stroke: var(--jade); stroke-width: 2.8; }
-.map-node.selectable:hover .map-node-circle { transform: scale(1.12); fill: #e6f6f2; stroke: var(--jade-bright); }
+.map-node.selectable:hover .map-node-circle,
+.map-node.selectable:focus-visible .map-node-circle { transform: scale(1.12); fill: #e6f6f2; stroke: var(--jade-bright); stroke-width: 3.4; }
+.map-node.selectable:focus-visible { outline: none; filter: drop-shadow(0 0 6px rgba(14, 112, 92, 0.55)); }
+.tmap-pin:focus-visible { outline: none; filter: drop-shadow(0 0 6px rgba(14, 112, 92, 0.65)); }
+.tmap-pin:focus-visible circle { stroke: var(--jade-bright); stroke-width: 3.2; }
 .map-node.visited .map-node-circle { fill: #e2f5ef; stroke: var(--jade); }
 .map-node.current .map-node-circle { fill: #fff6e5; stroke: var(--amber); stroke-width: 3; }
 
