@@ -94,24 +94,98 @@
     };
   }
 
-  function loadMeta() {
-    try {
-      const raw = localStorage.getItem(META_KEY) || localStorage.getItem('synonym_spire_meta_v2') || localStorage.getItem('synonym_spire_meta_v1');
-      if (!raw) return defaultMeta();
-      const parsed = JSON.parse(raw);
-      const merged = Object.assign(defaultMeta(), parsed);
-      merged.playMode = (parsed.playMode === 'focus') ? 'focus' : 'roguelike';
-      merged.elo = Object.assign({ listening: 1200, reading: 1200 }, parsed.elo || {});
-      merged.subElo = Object.assign(defaultSubElo(), parsed.subElo || {});
-      merged.itemRatings = parsed.itemRatings && typeof parsed.itemRatings === 'object' ? parsed.itemRatings : {};
-      merged.attemptLog = Array.isArray(parsed.attemptLog) ? parsed.attemptLog : [];
-      merged.recentItemIds = Array.isArray(parsed.recentItemIds) ? parsed.recentItemIds : [];
-      merged.nemesisPool = Array.isArray(parsed.nemesisPool) ? parsed.nemesisPool : [];
-      merged.paraphraseArchive = Array.isArray(parsed.paraphraseArchive) ? parsed.paraphraseArchive : [];
-      return merged;
-    } catch (e) {
-      return defaultMeta();
+  let storageErrorHandler = null;
+  let lastStorageWarnAt = 0;
+
+  function setStorageErrorHandler(fn) {
+    storageErrorHandler = typeof fn === 'function' ? fn : null;
+  }
+
+  function notifyStorageError(reason) {
+    const now = Date.now();
+    if (storageErrorHandler && (now - lastStorageWarnAt > 8000)) {
+      lastStorageWarnAt = now;
+      try { storageErrorHandler(reason); } catch (e) {}
     }
+  }
+
+  function clampNum(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function sanitizeMeta(parsed) {
+    const base = defaultMeta();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+    base.totalRuns = Math.round(clampNum(parsed.totalRuns, 0, 100000, 0));
+    base.victories = Math.round(clampNum(parsed.victories, 0, 100000, 0));
+    base.bestFloor = Math.round(clampNum(parsed.bestFloor, 0, 99, 0));
+    base.cultivationXp = Math.round(clampNum(parsed.cultivationXp, 0, 10000000, 0));
+    base.playMode = parsed.playMode === 'focus' ? 'focus' : 'roguelike';
+    base.listeningCorrect = Math.round(clampNum(parsed.listeningCorrect, 0, 1000000, 0));
+    base.listeningTotal = Math.max(base.listeningCorrect, Math.round(clampNum(parsed.listeningTotal, 0, 1000000, 0)));
+    base.readingCorrect = Math.round(clampNum(parsed.readingCorrect, 0, 1000000, 0));
+    base.readingTotal = Math.max(base.readingCorrect, Math.round(clampNum(parsed.readingTotal, 0, 1000000, 0)));
+    base.sealedCount = Math.round(clampNum(parsed.sealedCount, 0, 100000, 0));
+    base.reviewSeq = Math.round(clampNum(parsed.reviewSeq, 0, 10000000, 0));
+
+    if (parsed.elo && typeof parsed.elo === 'object') {
+      base.elo.listening = Math.round(clampNum(parsed.elo.listening, 400, 2600, 1200));
+      base.elo.reading = Math.round(clampNum(parsed.elo.reading, 400, 2600, 1200));
+    }
+    if (parsed.subElo && typeof parsed.subElo === 'object') {
+      SUBSKILL_META.forEach(function (s) {
+        base.subElo[s.mode] = Math.round(clampNum(parsed.subElo[s.mode], 400, 2600, 1200));
+      });
+    }
+    if (parsed.itemRatings && typeof parsed.itemRatings === 'object' && !Array.isArray(parsed.itemRatings)) {
+      const cleanRatings = {};
+      Object.keys(parsed.itemRatings).forEach(function (k) {
+        const rec = parsed.itemRatings[k];
+        if (rec && typeof rec === 'object' && Number.isFinite(Number(rec.rating))) {
+          cleanRatings[k] = {
+            rating: Math.round(clampNum(rec.rating, 400, 2600, 1200)),
+            attempts: Math.round(clampNum(rec.attempts, 0, 100000, 0)),
+            correct: Math.round(clampNum(rec.correct, 0, 100000, 0))
+          };
+        }
+      });
+      base.itemRatings = cleanRatings;
+    }
+    base.attemptLog = Array.isArray(parsed.attemptLog)
+      ? parsed.attemptLog.filter(function (x) { return x && typeof x === 'object' && typeof x.mode === 'string'; }).slice(-300)
+      : [];
+    base.recentItemIds = Array.isArray(parsed.recentItemIds)
+      ? parsed.recentItemIds.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 40)
+      : [];
+    base.nemesisPool = Array.isArray(parsed.nemesisPool)
+      ? parsed.nemesisPool.filter(function (m) { return m && typeof m === 'object' && typeof m.key === 'string' && typeof m.mode === 'string'; }).slice(0, 60)
+      : [];
+    base.paraphraseArchive = Array.isArray(parsed.paraphraseArchive)
+      ? parsed.paraphraseArchive.filter(function (p) { return p && typeof p === 'object' && typeof p.stem === 'string' && typeof p.match === 'string'; }).slice(0, 80)
+      : [];
+    return base;
+  }
+
+  function loadMeta() {
+    const keys = [META_KEY, 'synonym_spire_meta_v2', 'synonym_spire_meta_v1'];
+    for (let i = 0; i < keys.length; i++) {
+      let raw = null;
+      try { raw = localStorage.getItem(keys[i]); } catch (e) { return defaultMeta(); }
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clean = sanitizeMeta(parsed);
+          if (i > 0) saveMeta(clean); // Migrate recovered v2/v1 archive cleanly to v3
+          return clean;
+        }
+      } catch (e) {
+        // Corrupted archive in newer key: fall through to older backup key (v2/v1)
+      }
+    }
+    return defaultMeta();
   }
 
   function getPlayMode() {
@@ -146,13 +220,68 @@
   }
 
   function saveMeta(meta) {
-    try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) {}
+    try {
+      localStorage.setItem(META_KEY, JSON.stringify(meta));
+      return { ok: true };
+    } catch (e) {
+      // Auto-compact verbose attemptLog on QuotaExceededError and retry once
+      try {
+        const compacted = Object.assign({}, meta);
+        if (Array.isArray(compacted.attemptLog) && compacted.attemptLog.length > 100) {
+          compacted.attemptLog = compacted.attemptLog.slice(-100);
+        }
+        localStorage.setItem(META_KEY, JSON.stringify(compacted));
+        notifyStorageError('存储空间接近上限，已自动精简较早的明细日志（修为、Elo 与错题本不受影响）。');
+        return { ok: true, compacted: true };
+      } catch (e2) {
+        notifyStorageError('浏览器本地存储写入失败（可能空间不足或处于隐私模式），建议先导出学习记录备份。');
+        return { ok: false, error: (e2 && e2.message) || 'storage_write_failed' };
+      }
+    }
+  }
+
+  function validateRunStructure(run) {
+    if (!run || typeof run !== 'object' || Array.isArray(run)) return null;
+    if (run.status !== 'map') return null;
+    if (!Array.isArray(run.map) || !run.map.length) return null;
+    const validMap = run.map.every(function (row) {
+      return Array.isArray(row) && row.length > 0 && row.every(function (n) {
+        return n && typeof n === 'object' && typeof n.id === 'string' && typeof n.type === 'string' && Boolean(ROOM_META[n.type]) && Array.isArray(n.nextIds);
+      });
+    });
+    if (!validMap) return null;
+    run.maxHp = Math.round(clampNum(run.maxHp, 20, 999, 68));
+    run.hp = Math.round(clampNum(run.hp, 1, run.maxHp, run.maxHp));
+    run.floor = Math.round(clampNum(run.floor, 0, run.map.length, 0));
+    run.totalFloors = run.map.length;
+    run.shield = Math.round(clampNum(run.shield, 0, 999, 0));
+    run.combo = Math.round(clampNum(run.combo, 0, 999, 0));
+    run.maxCombo = Math.round(clampNum(run.maxCombo, 0, 999, 0));
+    run.listeningBonus = Math.round(clampNum(run.listeningBonus, 0, 100, 4));
+    run.readingBonus = Math.round(clampNum(run.readingBonus, 0, 100, 4));
+    run.visitedIds = Array.isArray(run.visitedIds) ? run.visitedIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    run.usedIds = Array.isArray(run.usedIds) ? run.usedIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    run.relics = Array.isArray(run.relics) ? run.relics : [];
+    run.potions = Array.isArray(run.potions) ? run.potions : [];
+    run.deck = Array.isArray(run.deck) ? run.deck : [];
+    run.runStats = Object.assign({
+      listeningCorrect: 0, listeningTotal: 0,
+      readingCorrect: 0, readingTotal: 0,
+      damageDealt: 0, crits: 0, cardsPlayed: 0,
+      roomsCleared: 0, nemesisDefeated: 0, xpGained: 0
+    }, (run.runStats && typeof run.runStats === 'object') ? run.runStats : {});
+    if (run.currentNodeId && !getNodeById(run, run.currentNodeId)) {
+      run.currentNodeId = null;
+      run.floor = 0;
+    }
+    return run;
   }
 
   function loadRun() {
     try {
       const raw = localStorage.getItem(RUN_KEY);
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) return null;
+      return validateRunStructure(JSON.parse(raw));
     } catch (e) {
       return null;
     }
@@ -160,10 +289,14 @@
 
   function saveRun(run) {
     try {
-      if (run && run.isQuickPractice) return;
+      if (run && run.isQuickPractice) return { ok: true };
       if (!run) localStorage.removeItem(RUN_KEY);
       else localStorage.setItem(RUN_KEY, JSON.stringify(run));
-    } catch (e) {}
+      return { ok: true };
+    } catch (e) {
+      notifyStorageError('闯关存档保存失败（浏览器本地存储不可用或空间已满）。');
+      return { ok: false, error: (e && e.message) || 'run_save_failed' };
+    }
   }
 
   /* ==================== Cultivation Realm Helpers ==================== */
@@ -918,13 +1051,25 @@
     return false;
   }
 
+  function addParaphraseToMeta(meta, stem, match, topic) {
+    if (!meta || !stem || !match) return false;
+    const s = String(stem);
+    const m = String(match);
+    const exists = meta.paraphraseArchive.some(function (p) {
+      return p.stem.toLowerCase() === s.toLowerCase() && p.match.toLowerCase() === m.toLowerCase();
+    });
+    if (!exists) {
+      meta.paraphraseArchive.unshift({ stem: s, match: m, topic: String(topic || '听阅高频'), date: new Date().toISOString().slice(0, 10) });
+      if (meta.paraphraseArchive.length > 80) meta.paraphraseArchive.length = 80;
+      return true;
+    }
+    return false;
+  }
+
   function recordParaphrase(stem, match, topic) {
     if (!stem || !match) return;
     const meta = loadMeta();
-    const exists = meta.paraphraseArchive.some(function (p) { return p.stem.toLowerCase() === String(stem).toLowerCase() && p.match.toLowerCase() === String(match).toLowerCase(); });
-    if (!exists) {
-      meta.paraphraseArchive.unshift({ stem: String(stem), match: String(match), topic: String(topic || '听阅高频'), date: new Date().toISOString().slice(0, 10) });
-      if (meta.paraphraseArchive.length > 80) meta.paraphraseArchive.length = 80;
+    if (addParaphraseToMeta(meta, stem, match, topic)) {
       saveMeta(meta);
     }
   }
@@ -1007,7 +1152,7 @@
       if (meta.nemesisPool.length > 60) meta.nemesisPool.length = 60;
     }
     if (entry.paraphrase && entry.paraphrase.stem && entry.paraphrase.match) {
-      recordParaphrase(entry.paraphrase.stem, entry.paraphrase.match, entry.trap || '心魔替换');
+      addParaphraseToMeta(meta, entry.paraphrase.stem, entry.paraphrase.match, entry.trap || '心魔替换');
     }
     saveMeta(meta);
   }
@@ -1238,6 +1383,7 @@
     ERROR_TAGS: ERROR_TAGS,
     loadMeta: loadMeta, saveMeta: saveMeta,
     loadRun: loadRun, saveRun: saveRun,
+    setStorageErrorHandler: setStorageErrorHandler,
     getPlayMode: getPlayMode,
     setPlayMode: setPlayMode,
     isPacePressureActive: isPacePressureActive,

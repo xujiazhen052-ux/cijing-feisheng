@@ -119,15 +119,26 @@
             return '<tr><td>' + pmShort + '</td><td>' + Engine.escapeHtml(ml) + '</td><td>' + Engine.escapeHtml(r.sourceTag || r.itemId) + '</td><td>' + (r.correct ? '<strong style="color:var(--jade-bright);">✓ 对</strong>' : '<strong style="color:var(--cinnabar);">✕ 错</strong>') + '</td><td>' + (r.timeMs / 1000).toFixed(1) + 's' + (r.overtime ? ' (超时)' : '') + '</td><td>' + r.playerEloAfter + ' (' + sign + delta + ') / ' + subAfter + '</td><td>' + tagCell + '</td></tr>';
           }).join('') + '</tbody></table>'
         : '<p class="muted-note" style="margin-top:10px;">完成任意一道听力或阅读题目后，系统将记录精确耗时（毫秒）、正误、模式（肉鸽/清心）、错因自检及玩家↔题目双向 Elo。</p>';
-      // Cloud Telemetry / Participant Experiment Identity Card
+      // Cloud Telemetry / Participant Experiment Identity, Consent & Deletion Card
       let telemetryHtml = '';
       if (global.SpireTelemetry) {
         const ts = global.SpireTelemetry.getStatus();
-        const badgeText = ts.enabled
-          ? ('☁ 云端已连接（' + (ts.provider === 'supabase' ? 'Supabase' : 'Cloudflare D1') + ' · 已同步 ' + ts.syncedCount + ' · 待传 ' + ts.pendingCount + '）')
-          : '💾 本地存储模式（部署时在 web-config.js 填入云端参数即可自动汇总全班日志）';
+        const badgeText = !ts.configured
+          ? '💾 仅本地存储（未配置云端上报）'
+          : (ts.enabled
+            ? ('☁ 已开启匿名上报（' + (ts.provider === 'supabase' ? 'Supabase' : 'Cloudflare D1') + ' · 已同步 ' + ts.syncedCount + ' · 待传 ' + ts.pendingCount + '）')
+            : '🔒 已关闭云端上报（数据仅保存在你的浏览器本地）');
         const adminExportBtn = (ts.enabled && ts.provider === 'worker')
           ? '<button type="button" class="ghost-btn vocab-mini-btn" id="cloudAdminExportBtn">导师导出全班 CSV</button>'
+          : '';
+        const consentControlHtml = ts.configured
+          ? '<div class="telemetry-privacy-row">' +
+              '<label class="switch-row" style="margin:0;">' +
+                '<input type="checkbox" id="telemetryConsentToggle"' + (ts.enabled ? ' checked' : '') + '>' +
+                '<span>允许匿名上传做题指标（仅编号/题型/对错/耗时/能力分，绝不上传原答案与 API Key）</span>' +
+              '</label>' +
+              '<button type="button" class="ghost-btn vocab-mini-btn danger-btn" id="deleteCloudDataBtn">删除我的云端数据</button>' +
+            '</div>'
           : '';
         telemetryHtml =
           '<div class="telemetry-strip-card">' +
@@ -138,6 +149,7 @@
                 adminExportBtn +
               '</div>' +
             '</div>' +
+            consentControlHtml +
             '<div class="telemetry-alias-row">' +
               '<input type="text" id="participantAliasInput" class="text-input telemetry-alias-input" maxlength="32" value="' + Engine.escapeHtml(ts.participant.alias || '') + '" placeholder="可选：填写班级/匿名代号（如 23英语1班-08，方便课题分组统计）">' +
               '<button type="button" class="ghost-btn vocab-mini-btn" id="saveParticipantAliasBtn">保存代号</button>' +
@@ -146,6 +158,32 @@
       }
 
       box.innerHTML = kpiHtml + chartsHtml + abHtml + reportHtml + telemetryHtml + tableHtml;
+      if ($('telemetryConsentToggle') && global.SpireTelemetry) {
+        $('telemetryConsentToggle').addEventListener('change', function (e) {
+          global.SpireTelemetry.setConsent(e.target.checked ? 'granted' : 'declined');
+          if (UI.updateConsentBanner) UI.updateConsentBanner();
+          UI.showToast(e.target.checked ? '已开启匿名学习数据上报（不含原答案与 API Key）' : '已关闭云端上报并清空待传队列，数据仅存本地');
+          renderCodexContent();
+        });
+      }
+      if ($('deleteCloudDataBtn') && global.SpireTelemetry) {
+        $('deleteCloudDataBtn').addEventListener('click', async function () {
+          if (!window.confirm('确认立即删除你本浏览器编号（' + global.SpireTelemetry.loadParticipant().id + '）在云端数据库中的全部记录并关闭上报吗？本地记录不受影响。')) return;
+          const btn = $('deleteCloudDataBtn');
+          btn.disabled = true;
+          btn.textContent = '删除中…';
+          try {
+            const res = await global.SpireTelemetry.deleteMyCloudData();
+            if (UI.updateConsentBanner) UI.updateConsentBanner();
+            UI.showToast('已删除云端 ' + (res.deleted || 0) + ' 条记录，并关闭云端上报');
+            renderCodexContent();
+          } catch (err) {
+            UI.showToast(err && err.message ? err.message : '云端删除失败，请检查网络');
+            btn.disabled = false;
+            btn.textContent = '删除我的云端数据';
+          }
+        });
+      }
       if ($('saveParticipantAliasBtn') && global.SpireTelemetry) {
         $('saveParticipantAliasBtn').addEventListener('click', function () {
           const val = $('participantAliasInput') ? $('participantAliasInput').value : '';

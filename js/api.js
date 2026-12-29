@@ -2,6 +2,22 @@
   'use strict';
 
   const STORAGE_KEY = 'synonym_spire_api_cfg_v1';
+  const SESSION_KEY_STORE = 'synonym_spire_api_key_session_v1';
+  const DEFAULT_TIMEOUT_MS = 20000;
+
+  const TRUSTED_API_HOSTS = [
+    'generativelanguage.googleapis.com',
+    'api.openai.com',
+    'api.deepseek.com',
+    'api.moonshot.cn',
+    'dashscope.aliyuncs.com',
+    'open.bigmodel.cn',
+    'api.anthropic.com',
+    'openrouter.ai',
+    'api.siliconflow.cn',
+    '127.0.0.1',
+    'localhost'
+  ];
 
   const GEMINI_MODELS = [
     { value: 'gemini-helium', label: 'gemini-helium · 极速轻量默认（推荐实时出题）' },
@@ -22,6 +38,7 @@
   const DEFAULT_CFG = {
     protocol: 'gemini', // 'gemini' | 'openai' | 'antigravity'
     apiKey: '',
+    sessionOnlyKey: true, // true = keep key in sessionStorage (cleared when tab closes)
     baseUrl: 'https://generativelanguage.googleapis.com',
     model: 'gemini-helium',
     agyModel: '',
@@ -30,12 +47,49 @@
     customTopic: '学术随机（环境/科技/历史/校园/生物）'
   };
 
+  function validateBaseUrl(rawUrl, protocol) {
+    const fallback = protocol === 'openai' ? 'https://api.openai.com' : 'https://generativelanguage.googleapis.com';
+    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '') || fallback;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (e) {
+      return { ok: false, error: '接口地址格式不合法，请输入完整 HTTPS URL。', url: trimmed, host: '', trusted: false };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: '接口地址不允许内嵌账号密码凭据。', url: trimmed, host: parsed.hostname, trusted: false };
+    }
+    const host = String(parsed.hostname || '').toLowerCase();
+    const isLocalLoopback = (host === '127.0.0.1' || host === 'localhost');
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalLoopback)) {
+      return { ok: false, error: '出于安全原因，远端接口地址必须使用 https://（仅本机 127.0.0.1/localhost 允许 http://）。', url: trimmed, host: host, trusted: false };
+    }
+    const trusted = TRUSTED_API_HOSTS.includes(host);
+    return { ok: true, url: trimmed, host: host, trusted: trusted, isLocal: isLocalLoopback };
+  }
+
+  function readSessionKey() {
+    try {
+      return (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_KEY_STORE)) || '';
+    } catch (e) { return ''; }
+  }
+
+  function writeSessionKey(key) {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      if (key) sessionStorage.setItem(SESSION_KEY_STORE, key);
+      else sessionStorage.removeItem(SESSION_KEY_STORE);
+    } catch (e) {}
+  }
+
   function loadConfig() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return Object.assign({}, DEFAULT_CFG);
-      const parsed = JSON.parse(raw);
-      return Object.assign({}, DEFAULT_CFG, parsed);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const merged = Object.assign({}, DEFAULT_CFG, (parsed && typeof parsed === 'object') ? parsed : {});
+      const sessKey = readSessionKey();
+      if (sessKey) merged.apiKey = sessKey;
+      return merged;
     } catch (e) {
       return Object.assign({}, DEFAULT_CFG);
     }
@@ -48,18 +102,82 @@
       next.protocol = 'gemini';
     }
     next.apiKey = String(next.apiKey || '').trim();
+    next.sessionOnlyKey = next.sessionOnlyKey !== false;
     next.baseUrl = String(next.baseUrl || '').trim().replace(/\/+$/, '');
     next.model = String(next.model || 'gemini-helium').trim();
     next.agyModel = String(next.agyModel || '').trim();
     next.autoAiRooms = Boolean(next.autoAiRooms);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+
+    if (next.protocol !== 'antigravity') {
+      const check = validateBaseUrl(next.baseUrl, next.protocol);
+      if (!check.ok) throw new Error(check.error);
+      next.baseUrl = check.url;
+    }
+
+    const toPersist = Object.assign({}, next);
+    if (next.sessionOnlyKey) {
+      writeSessionKey(next.apiKey);
+      toPersist.apiKey = '';
+    } else {
+      writeSessionKey('');
+    }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(toPersist)); } catch (e) {}
     return next;
+  }
+
+  function clearApiKey() {
+    writeSessionKey('');
+    try {
+      const cur = loadConfig();
+      cur.apiKey = '';
+      cur.autoAiRooms = false;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cur));
+    } catch (e) {}
   }
 
   function isReady(cfgOverride) {
     const cfg = cfgOverride || loadConfig();
     if (cfg.protocol === 'antigravity') return !isStaticWebMode();
-    return Boolean(cfg.apiKey && cfg.model && (cfg.protocol === 'gemini' || cfg.baseUrl));
+    const check = validateBaseUrl(cfg.baseUrl, cfg.protocol);
+    return Boolean(check.ok && cfg.apiKey && cfg.model);
+  }
+
+  async function fetchWithTimeout(url, initOpts, timeoutMs, externalSignal) {
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_TIMEOUT_MS;
+    const hasAC = typeof AbortController !== 'undefined';
+    if (!hasAC) {
+      return await fetch(url, initOpts);
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    let onExtAbort = null;
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        const abErr = new Error('请求已取消');
+        abErr.name = 'AbortError';
+        throw abErr;
+      }
+      onExtAbort = function () { controller.abort(); };
+      externalSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    const timer = setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, ms);
+    try {
+      const merged = Object.assign({}, initOpts, { signal: controller.signal });
+      return await fetch(url, merged);
+    } catch (err) {
+      if (timedOut) {
+        throw new Error('AI 接口请求超时（超过 ' + Math.round(ms / 1000) + ' 秒），已自动取消。');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal && onExtAbort) {
+        externalSignal.removeEventListener('abort', onExtAbort);
+      }
+    }
   }
 
   function extractJson(rawText) {
@@ -78,8 +196,10 @@
     }
   }
 
-  async function callGeminiInteractions(cfg, systemPrompt, userPrompt, jsonMode) {
-    const base = (cfg.baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
+  async function callGeminiInteractions(cfg, systemPrompt, userPrompt, jsonMode, opts) {
+    const check = validateBaseUrl(cfg.baseUrl, 'gemini');
+    if (!check.ok) throw new Error(check.error);
+    const base = check.url;
     const endpoint = /\/v1(beta)?\/interactions$/.test(base)
       ? base
       : (/\/v1(beta)?$/.test(base) ? base + '/interactions' : base + '/v1/interactions');
@@ -94,14 +214,14 @@
       body.response_format = { type: 'text', mime_type: 'application/json' };
     }
 
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': cfg.apiKey
       },
       body: JSON.stringify(body)
-    });
+    }, opts && opts.timeoutMs, opts && opts.signal);
 
     const data = await res.json().catch(function () { return {}; });
     if (!res.ok) {
@@ -115,10 +235,7 @@
         const st = data.steps[i];
         if (st && st.type === 'model_output' && Array.isArray(st.content)) {
           const t = st.content.filter(function (c) { return c && c.type === 'text' && c.text; }).map(function (c) { return c.text; }).join('');
-          if (t) {
-            chunks.unshift(t);
-            break;
-          }
+          if (t) { chunks.unshift(t); break; }
         }
       }
       if (chunks.length) return chunks.join('\n').trim();
@@ -129,8 +246,10 @@
     throw new Error('Gemini API 未返回有效文本内容，请检查模型名与配额。');
   }
 
-  async function callOpenAICompat(cfg, systemPrompt, userPrompt, jsonMode) {
-    const base = (cfg.baseUrl || 'https://api.openai.com').replace(/\/+$/, '');
+  async function callOpenAICompat(cfg, systemPrompt, userPrompt, jsonMode, opts) {
+    const check = validateBaseUrl(cfg.baseUrl, 'openai');
+    if (!check.ok) throw new Error(check.error);
+    const base = check.url;
     const endpoint = /\/chat\/completions$/.test(base)
       ? base
       : (/\/v1$/.test(base) ? base + '/chat/completions' : base + '/v1/chat/completions');
@@ -139,23 +258,17 @@
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
     messages.push({ role: 'user', content: userPrompt });
 
-    const payload = {
-      model: cfg.model,
-      messages: messages,
-      temperature: 0.6
-    };
-    if (jsonMode) {
-      payload.response_format = { type: 'json_object' };
-    }
+    const payload = { model: cfg.model, messages: messages, temperature: 0.6 };
+    if (jsonMode) payload.response_format = { type: 'json_object' };
 
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + cfg.apiKey
       },
       body: JSON.stringify(payload)
-    });
+    }, opts && opts.timeoutMs, opts && opts.signal);
 
     const data = await res.json().catch(function () { return {}; });
     if (!res.ok) {
@@ -172,27 +285,21 @@
       const m = document.querySelector('meta[name="spire-token"]');
       const val = m ? String(m.getAttribute('content') || '').trim() : '';
       return val && val !== '<!--SPIRE_TOKEN-->' ? val : '';
-    } catch (e) {
-      return '';
-    }
+    } catch (e) { return ''; }
   }
 
-  async function callAntigravityBridge(cfg, systemPrompt, userPrompt) {
+  async function callAntigravityBridge(cfg, systemPrompt, userPrompt, opts) {
     const origin = (window.location && /^https?:\/\//.test(window.location.origin))
       ? window.location.origin
       : 'http://127.0.0.1:4188';
     const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
     if (tok) headers['X-Spire-Token'] = tok;
-    const res = await fetch(origin + '/api/antigravity/chat', {
+    const res = await fetchWithTimeout(origin + '/api/antigravity/chat', {
       method: 'POST',
       headers: headers,
-      body: JSON.stringify({
-        systemPrompt: systemPrompt,
-        prompt: userPrompt,
-        agyModel: cfg.agyModel || ''
-      })
-    });
+      body: JSON.stringify({ systemPrompt: systemPrompt, prompt: userPrompt, agyModel: cfg.agyModel || '' })
+    }, (opts && opts.timeoutMs) || 30000, opts && opts.signal);
     const data = await res.json().catch(function () { return {}; });
     if (!res.ok) {
       throw new Error((data && data.message) ? data.message : ('本地桥接错误 HTTP ' + res.status));
@@ -206,15 +313,15 @@
     const jsonMode = Boolean(options.jsonMode);
 
     if (cfg.protocol === 'antigravity') {
-      return await callAntigravityBridge(cfg, systemPrompt, userPrompt);
+      return await callAntigravityBridge(cfg, systemPrompt, userPrompt, options);
     }
     if (!cfg.apiKey) {
-      throw new Error('尚未填写 API Key，请先点击右上角「API 设置」完成配置。');
+      throw new Error('尚未填写 API Key，请先点击右上角设置按钮完成配置。');
     }
     if (cfg.protocol === 'openai') {
-      return await callOpenAICompat(cfg, systemPrompt, userPrompt, jsonMode);
+      return await callOpenAICompat(cfg, systemPrompt, userPrompt, jsonMode, options);
     }
-    return await callGeminiInteractions(cfg, systemPrompt, userPrompt, jsonMode);
+    return await callGeminiInteractions(cfg, systemPrompt, userPrompt, jsonMode, options);
   }
 
   function isHttpOrigin() {
@@ -230,7 +337,7 @@
       return { server: false, staticWeb: isStaticWebMode(), agyInstalled: false, audioCount: 0, mistakeBookOk: false, ttsReady: false, ttsVoice: '' };
     }
     try {
-      const res = await fetch('/api/health', { method: 'GET' });
+      const res = await fetchWithTimeout('/api/health', { method: 'GET' }, 4000);
       if (!res.ok) return { server: false, agyInstalled: false, audioCount: 0, mistakeBookOk: false };
       const data = await res.json();
       return {
@@ -250,36 +357,32 @@
   async function fetchCambridgeLibrary() {
     if (isStaticWebMode() || !isHttpOrigin()) return [];
     try {
-      const res = await fetch('/api/library/books');
+      const res = await fetchWithTimeout('/api/library/books', { method: 'GET' }, 5000);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data.books) ? data.books : [];
-    } catch (e) {
-      return [];
-    }
+    } catch (e) { return []; }
   }
 
   async function fetchCambridgeAudioList() {
     if (isStaticWebMode() || !isHttpOrigin()) return [];
     try {
-      const res = await fetch('/api/audio/list');
+      const res = await fetchWithTimeout('/api/audio/list', { method: 'GET' }, 5000);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data.tracks) ? data.tracks : [];
-    } catch (e) {
-      return [];
-    }
+    } catch (e) { return []; }
   }
 
   async function syncMistakesToNotebook(markdown) {
     const headers = { 'Content-Type': 'application/json' };
     const tok = getSpireToken();
     if (tok) headers['X-Spire-Token'] = tok;
-    const res = await fetch('/api/mistakes/sync', {
+    const res = await fetchWithTimeout('/api/mistakes/sync', {
       method: 'POST',
       headers: headers,
       body: JSON.stringify({ markdown: markdown })
-    });
+    }, 8000);
     const data = await res.json().catch(function () { return {}; });
     if (!res.ok || !data.ok) {
       throw new Error(data.message || '同步失败，请确认通过本地脚本启动游戏。');
@@ -288,19 +391,106 @@
   }
 
   async function testConnection(cfgOverride) {
-    const reply = await requestText(
+    return await requestText(
       'You are an IELTS exam engine check. Reply in 1 short JSON object: {"status":"ok","note":"ready"}',
       'Ping test for Synonym Spire.',
-      { configOverride: cfgOverride, jsonMode: true }
+      { configOverride: cfgOverride, jsonMode: true, timeoutMs: 12000 }
     );
-    return reply;
+  }
+
+  function validateGeneratedEncounter(mode, parsed, stamp) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('AI 返回题目不是合法对象');
+    }
+    parsed.id = stamp;
+    parsed.isAiGenerated = true;
+
+    if (mode === 'listening_dictation') {
+      if (typeof parsed.spoken !== 'string' || !parsed.spoken.trim() || !Array.isArray(parsed.answers)) {
+        throw new Error('AI 听力填空缺少必要字段');
+      }
+      parsed.answers = parsed.answers.map(function (a) { return String(a || '').trim(); }).filter(Boolean);
+      if (!parsed.answers.length) throw new Error('AI 听力填空答案列表为空');
+      parsed.displayAnswer = String(parsed.displayAnswer || parsed.answers[0]).trim();
+      parsed.sentenceBefore = String(parsed.sentenceBefore || '');
+      parsed.sentenceAfter = String(parsed.sentenceAfter || '');
+      parsed.part = String(parsed.part || 'Part 4');
+      parsed.topic = String(parsed.topic || '听力填空');
+      parsed.wordLimit = String(parsed.wordLimit || 'ONE WORD ONLY');
+    } else if (mode === 'listening_distractor') {
+      if (!Array.isArray(parsed.lines) || !parsed.lines.length || !Array.isArray(parsed.options) || parsed.options.length < 2) {
+        throw new Error('AI 听力干扰题缺少对话或选项');
+      }
+      parsed.options = parsed.options.map(function (o) { return String(o || '').trim(); }).filter(Boolean);
+      if (!Number.isInteger(parsed.correctIndex) || parsed.correctIndex < 0 || parsed.correctIndex >= parsed.options.length) {
+        throw new Error('AI 听力干扰题 correctIndex 越界');
+      }
+      if (typeof parsed.question !== 'string' || !parsed.question.trim()) throw new Error('AI 听力干扰题缺少题干');
+    } else if (mode === 'reading_heading') {
+      if (typeof parsed.paragraph !== 'string' || !parsed.paragraph.trim() || !Array.isArray(parsed.options) || parsed.options.length < 2) {
+        throw new Error('AI 段落主旨题缺少原文或选项');
+      }
+      parsed.options = parsed.options.map(function (o) { return String(o || '').trim(); }).filter(Boolean);
+      if (!Number.isInteger(parsed.correctIndex) || parsed.correctIndex < 0 || parsed.correctIndex >= parsed.options.length) {
+        throw new Error('AI 段落主旨题 correctIndex 越界');
+      }
+    } else if (mode === 'reading_tfng') {
+      if (!Array.isArray(parsed.sentences) || !parsed.sentences.length || !Array.isArray(parsed.claims) || !parsed.claims.length) {
+        throw new Error('AI 阅读 T/F/NG 结构不完整');
+      }
+      const validIdxSet = new Set();
+      parsed.sentences.forEach(function (s, i) {
+        s.idx = Number.isInteger(s.idx) ? s.idx : (i + 1);
+        validIdxSet.add(s.idx);
+        if (typeof s.text !== 'string' || !s.text.trim()) throw new Error('AI 阅读句段文本为空');
+      });
+      parsed.claims.forEach(function (c, idx) {
+        if (!c || typeof c.statement !== 'string' || !c.statement.trim()) throw new Error('AI T/F/NG 陈述句为空');
+        c.id = stamp + '_c' + idx;
+        c.verdict = String(c.verdict || '').toUpperCase().trim();
+        if (!['TRUE', 'FALSE', 'NOT GIVEN'].includes(c.verdict)) c.verdict = 'NOT GIVEN';
+        if (c.verdict === 'NOT GIVEN' || !validIdxSet.has(c.evidenceIdx)) c.evidenceIdx = null;
+      });
+    } else if (mode === 'reading_summary') {
+      if (!Array.isArray(parsed.paragraphs) || !parsed.paragraphs.length || !Array.isArray(parsed.tasks) || !parsed.tasks.length) {
+        throw new Error('AI 摘要填空结构不完整');
+      }
+      parsed.subtype = parsed.subtype === 'para_match' ? 'para_match' : 'summary_fill';
+      parsed.inputMode = parsed.inputMode === 'text' ? 'text' : 'wordbank';
+      parsed.tasks.forEach(function (t, idx) {
+        if (!t || typeof t !== 'object') throw new Error('AI 摘要任务项非法');
+        t.id = stamp + '_t' + idx;
+        if (parsed.subtype === 'para_match') {
+          if (!Array.isArray(t.options) || !Number.isInteger(t.correctIndex) || t.correctIndex < 0 || t.correctIndex >= t.options.length) {
+            throw new Error('AI 段落匹配 correctIndex 越界');
+          }
+        } else if (parsed.inputMode === 'wordbank') {
+          if (!Array.isArray(t.wordBank) || !t.wordBank.length || !t.displayAnswer) {
+            throw new Error('AI 摘要词库或答案缺失');
+          }
+          const lowerAns = String(t.displayAnswer).trim().toLowerCase();
+          if (!t.wordBank.some(function (w) { return String(w).trim().toLowerCase() === lowerAns; })) {
+            throw new Error('AI 摘要答案不在词库选项中');
+          }
+        } else if (!t.displayAnswer && (!Array.isArray(t.answers) || !t.answers.length)) {
+          throw new Error('AI 摘要原词答案缺失');
+        }
+      });
+    } else if (mode === 'reading_synonym') {
+      if (!Array.isArray(parsed.pairs)) throw new Error('AI 同义替换组缺失');
+      parsed.pairs = parsed.pairs.filter(function (p) { return p && typeof p.stem === 'string' && p.stem.trim() && typeof p.match === 'string' && p.match.trim(); }).slice(0, 4);
+      if (parsed.pairs.length < 3) throw new Error('AI 同义替换有效词对不足 3 对');
+    }
+
+    return parsed;
   }
 
   async function generateEncounter(mode, options) {
+    const opts = options || {};
     const cfg = loadConfig();
-    const band = (options && options.band) || cfg.targetBand || '6.5';
-    const topic = (options && options.topic) || cfg.customTopic || '学术随机';
-    const weakWords = (options && options.weakWords) ? options.weakWords.slice(0, 6).join(', ') : '';
+    const band = opts.band || cfg.targetBand || '6.5';
+    const topic = opts.topic || cfg.customTopic || '学术随机';
+    const weakWords = opts.weakWords ? opts.weakWords.slice(0, 6).join(', ') : '';
 
     const system = 'You are an expert IELTS Academic Listening & Reading test writer. Output strictly valid JSON matching the exact schema requested, with no markdown prose outside JSON. Explanations must be concise Chinese with exact English paraphrase citations.';
 
@@ -350,44 +540,10 @@
       ].join('\n');
     }
 
-    const raw = await requestText(system, prompt, { jsonMode: true });
+    const raw = await requestText(system, prompt, { jsonMode: true, timeoutMs: opts.timeoutMs || DEFAULT_TIMEOUT_MS, signal: opts.signal });
     const parsed = extractJson(raw);
     const stamp = 'ai_' + Date.now() + '_' + Math.floor(Math.random() * 999);
-    parsed.id = stamp;
-    parsed.isAiGenerated = true;
-
-    if (mode === 'listening_dictation') {
-      if (!parsed.spoken || !Array.isArray(parsed.answers) || !parsed.answers.length) {
-        throw new Error('AI 听写题缺少必要字段');
-      }
-    } else if (mode === 'listening_distractor') {
-      if (!Array.isArray(parsed.lines) || !Array.isArray(parsed.options) || typeof parsed.correctIndex !== 'number') {
-        throw new Error('AI 干扰选择题结构不完整');
-      }
-    } else if (mode === 'reading_tfng') {
-      if (!Array.isArray(parsed.sentences) || !Array.isArray(parsed.claims) || !parsed.claims.length) {
-        throw new Error('AI 阅读 T/F/NG 结构不完整');
-      }
-      parsed.claims.forEach(function (c, idx) {
-        c.id = stamp + '_c' + idx;
-        c.verdict = String(c.verdict || '').toUpperCase().trim();
-        if (!['TRUE', 'FALSE', 'NOT GIVEN'].includes(c.verdict)) c.verdict = 'NOT GIVEN';
-      });
-    } else if (mode === 'reading_summary') {
-      if (!Array.isArray(parsed.paragraphs) || !Array.isArray(parsed.tasks) || !parsed.tasks.length) {
-        throw new Error('AI 摘要精填结构不完整');
-      }
-      parsed.subtype = parsed.subtype || 'summary_fill';
-      parsed.inputMode = parsed.inputMode || 'wordbank';
-      parsed.tasks.forEach(function (t, idx) { t.id = stamp + '_t' + idx; });
-    } else if (mode === 'reading_synonym') {
-      if (!Array.isArray(parsed.pairs) || parsed.pairs.length < 3) {
-        throw new Error('AI 同义替换组不足 3 对');
-      }
-      parsed.pairs = parsed.pairs.slice(0, 4);
-    }
-
-    return parsed;
+    return validateGeneratedEncounter(mode, parsed, stamp);
   }
 
   async function diagnoseMistake(contextObj) {
@@ -399,14 +555,18 @@
       '正确答案：' + (contextObj.correctAnswer || ''),
       '已有备注：' + (contextObj.note || '')
     ].join('\n');
-    return await requestText(system, userPrompt, { jsonMode: false });
+    return await requestText(system, userPrompt, { jsonMode: false, timeoutMs: 18000 });
   }
 
   global.SpireAPI = {
+    TRUSTED_API_HOSTS: TRUSTED_API_HOSTS,
     GEMINI_MODELS: GEMINI_MODELS,
     AGY_MODELS: AGY_MODELS,
+    validateBaseUrl: validateBaseUrl,
+    validateGeneratedEncounter: validateGeneratedEncounter,
     loadConfig: loadConfig,
     saveConfig: saveConfig,
+    clearApiKey: clearApiKey,
     isReady: isReady,
     isStaticWebMode: isStaticWebMode,
     checkServerHealth: checkServerHealth,

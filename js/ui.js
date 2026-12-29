@@ -23,25 +23,50 @@
     waveAnimId: null,
     timerIntervalId: null,
     handlingPopstate: false,
-    currentRouteKey: ''
+    suppressPopCount: 0,
+    currentRouteKey: '',
+    navStack: [],
+    lastApiHost: '',
+    lastApiProto: ''
   };
 
-  /* ==================== Unified Back-Bar, Breadcrumbs & History API ==================== */
+  /* ==================== Unified Back-Bar, Breadcrumbs & History Stack ==================== */
+  function hasRealHistory() {
+    return Boolean(global.history && typeof global.history.pushState === 'function' && typeof global.history.back === 'function');
+  }
+
   function safeHistory(method, stateObj, hash) {
     try { if (global.history && typeof global.history[method] === 'function') global.history[method](stateObj, '', hash || undefined); } catch (e) {}
   }
+
   function pushModalHistory(dialogId) {
-    if (!state.handlingPopstate) safeHistory('pushState', { spire: true, modal: dialogId, parentRoute: state.currentRouteKey }, '');
+    if (state.handlingPopstate) return;
+    safeHistory('pushState', { spire: true, modal: dialogId, parentRoute: state.currentRouteKey }, '');
   }
-  function clearModalHistoryIfNeeded() {
-    try { if (!state.handlingPopstate && global.history && global.history.state && global.history.state.modal) safeHistory('replaceState', { spire: true, route: state.currentRouteKey }, ''); } catch (e) {}
+
+  function handleDialogCloseCleanup(dialogId) {
+    try {
+      if (!state.handlingPopstate && hasRealHistory() && global.history.state && global.history.state.modal === dialogId) {
+        state.suppressPopCount += 1;
+        global.history.back();
+      }
+    } catch (e) {}
   }
+
   function syncRoute(routeInfo, replace) {
     if (!routeInfo || !routeInfo.key) return;
     const prevKey = state.currentRouteKey;
     state.currentRouteKey = routeInfo.key;
     if (!state.handlingPopstate && routeInfo.key !== prevKey) {
-      safeHistory((replace || !prevKey) ? 'replaceState' : 'pushState', Object.assign({ spire: true }, routeInfo), routeInfo.hash || '#home');
+      const payload = Object.assign({ spire: true }, routeInfo);
+      if (replace || !prevKey) {
+        if (state.navStack.length) state.navStack[state.navStack.length - 1] = routeInfo.key;
+        else state.navStack.push(routeInfo.key);
+        safeHistory('replaceState', payload, routeInfo.hash || '#home');
+      } else {
+        state.navStack.push(routeInfo.key);
+        safeHistory('pushState', payload, routeInfo.hash || '#home');
+      }
     }
     updateBackBar();
   }
@@ -51,21 +76,21 @@
     if (state.view === 'vocab') {
       const sub = (global.SpireVocabTrainer && global.SpireVocabTrainer.getSubTab) ? global.SpireVocabTrainer.getSubTab() : 'practice';
       return sub === 'browse'
-        ? { backLabel: '返回听写', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', action: 'vocab_practice' }, { label: '词表与错词本', current: true }] }
-        : { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', current: true }] };
+        ? { parentKey: 'vocab:practice', backLabel: '返回听写', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', action: 'vocab_practice' }, { label: '词表与错词本', current: true }] }
+        : { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '听写背词', current: true }] };
     }
     if (state.view === 'combat' && state.run && state.run.isQuickPractice) {
       const modeName = (state.combat && Engine.ROOM_META[state.combat.mode] && Engine.ROOM_META[state.combat.mode].label) || '雅思题型';
-      return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '自由练习', action: 'home' }, { label: modeName, current: true }] };
+      return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '自由练习', action: 'home' }, { label: modeName, current: true }] };
     }
-    if (state.view === 'map') return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', current: true }] };
+    if (state.view === 'map') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', current: true }] };
     if (state.view === 'combat' || state.view === 'rest' || state.view === 'loot') {
       const floor = (state.run && state.run.floor) || 1;
       const tail = state.view === 'rest' ? '灵泉休整' : (state.view === 'loot' ? '通关' : ((state.combat && Engine.ROOM_META[state.combat.mode]) ? Engine.ROOM_META[state.combat.mode].label : '试炼'));
-      return { backLabel: '返回路线图', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '第 ' + floor + ' 关 · ' + tail, current: true }] };
+      return { parentKey: 'map', backLabel: '返回路线图', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '第 ' + floor + ' 关 · ' + tail, current: true }] };
     }
-    if (state.view === 'end') return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '本局复盘', current: true }] };
-    return { backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }] };
+    if (state.view === 'end') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '5 关闯关', action: 'map' }, { label: '本局复盘', current: true }] };
+    return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }] };
   }
 
   function updateBackBar() {
@@ -99,25 +124,50 @@
     if (openDialog) { openDialog.close(); return true; }
     if (state.view === 'title') return false;
     Sound.SFX.click();
+
+    const ctx = getBackBarContext();
+    const expectedParent = ctx ? ctx.parentKey : 'title';
+    const prevStackKey = state.navStack.length >= 2 ? state.navStack[state.navStack.length - 2] : '';
+
+    // Pop real browser history when previous stack frame matches logical parent (zero duplicate stack entries!)
+    if (prevStackKey && prevStackKey === expectedParent && hasRealHistory() && global.history.state && global.history.state.spire) {
+      global.history.back();
+      return true;
+    }
+
     if (state.view === 'vocab' && global.SpireVocabTrainer && global.SpireVocabTrainer.getSubTab && global.SpireVocabTrainer.getSubTab() === 'browse') {
-      global.SpireVocabTrainer.setSubTab('practice');
+      global.SpireVocabTrainer.setSubTab('practice', true);
+      syncRoute({ key: 'vocab:practice', view: 'vocab', subTab: 'practice', hash: '#vocab' }, true);
       return true;
     }
     if ((state.view === 'combat' && state.run && !state.run.isQuickPractice) || state.view === 'rest' || state.view === 'loot') {
-      if (UI.renderMap) UI.renderMap();
+      if (UI.renderMap) UI.renderMap(true);
       return true;
     }
-    renderTitle();
+    renderTitle(true);
     return true;
   }
 
   function handlePopState(e) {
+    if (state.suppressPopCount > 0) {
+      state.suppressPopCount -= 1;
+      return;
+    }
     const openDialog = document.querySelector('dialog.spire-dialog[open]');
-    if (openDialog) { state.handlingPopstate = true; openDialog.close(); state.handlingPopstate = false; return; }
+    if (openDialog) {
+      state.handlingPopstate = true;
+      openDialog.close();
+      state.handlingPopstate = false;
+      return;
+    }
     const st = (e && e.state && e.state.spire) ? e.state : null;
+    if (state.navStack.length > 1) state.navStack.pop();
+    const targetKey = (st && st.key) ? st.key : 'title';
+    if (targetKey === state.currentRouteKey) return;
+
     state.handlingPopstate = true;
     try {
-      if (!st || st.view === 'title' || st.key === 'title') renderTitle();
+      if (!st || st.view === 'title' || targetKey === 'title') renderTitle();
       else if (st.view === 'map' || st.view === 'stage') startClimbOrResume(false);
       else if (st.view === 'practice') startQuickPractice(st.mode || 'listening_dictation');
       else if (st.view === 'vocab') {
@@ -125,54 +175,54 @@
         if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab(st.subTab || 'practice', true);
         syncRoute({ key: 'vocab:' + (st.subTab || 'practice'), view: 'vocab', subTab: st.subTab || 'practice', hash: st.subTab === 'browse' ? '#vocab-browse' : '#vocab' }, true);
       } else renderTitle();
-    } finally { state.handlingPopstate = false; }
-  }
-
-  /* ==================== Toast, HUD, Timer & Wave Helpers ==================== */
-  function showToast(message) {
-    const host = $('toastHost');
-    if (!host) return;
-    const el = document.createElement('div');
-    el.className = 'toast';
-    el.textContent = message;
-    host.appendChild(el);
-    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3100);
-  }
-
-  function isAiReady() {
-    const cfg = API.loadConfig();
-    return Boolean(cfg.protocol === 'antigravity' ? state.serverInfo.agyInstalled : API.isReady(cfg));
-  }
-
-  function updateApiStatusDot() {
-    const dot = $('apiStatusDot');
-    if (!dot) return;
-    dot.classList.toggle('ready', isAiReady());
-  }
-
-  function updateRealmHud() {
-    const meta = Engine.loadMeta();
-    const info = Engine.getRealmInfo(meta.cultivationXp);
-    if ($('hudRealmName')) $('hudRealmName').textContent = info.realm.name;
-    if ($('hudRealmBar')) $('hudRealmBar').style.width = info.pct + '%';
-    if ($('hudRealmXp')) {
-      $('hudRealmXp').textContent = info.isMax
-        ? (info.xp + ' 修为 · 圆满')
-        : (info.inStage + ' / ' + info.needInStage + ' 修为');
+    } finally {
+      state.handlingPopstate = false;
     }
   }
 
+  function hydrateInitialRoute() {
+    const hash = String((global.location && global.location.hash) || '').trim();
+    if (hash === '#vocab-browse') {
+      openVocabTrainer(true);
+      if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab('browse', true);
+      syncRoute({ key: 'vocab:browse', view: 'vocab', subTab: 'browse', hash: '#vocab-browse' }, true);
+      return;
+    }
+    if (hash === '#vocab') { openVocabTrainer(true); return; }
+    if (hash === '#climb' || hash.indexOf('#climb-') === 0) { startClimbOrResume(false, true); return; }
+    if (hash.indexOf('#practice-') === 0) {
+      const mode = hash.slice('#practice-'.length);
+      if (Engine.ROOM_META[mode] && !['elite', 'rest', 'boss'].includes(mode)) {
+        startQuickPractice(mode, true);
+        return;
+      }
+    }
+    renderTitle(true);
+  }
+
+  /* ==================== Toast, HUD, Consent Banner, Timer & Wave ==================== */
+  function showToast(message) {
+    const host = $('toastHost'); if (!host) return;
+    const el = document.createElement('div'); el.className = 'toast'; el.textContent = message;
+    host.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3200);
+  }
+  function updateConsentBanner() { const b = $('telemetryConsentBanner'); if (b) b.hidden = !(global.SpireTelemetry && global.SpireTelemetry.needsConsentPrompt()); }
+  function isAiReady() { const cfg = API.loadConfig(); return Boolean(cfg.protocol === 'antigravity' ? state.serverInfo.agyInstalled : API.isReady(cfg)); }
+  function updateApiStatusDot() { const dot = $('apiStatusDot'); if (dot) dot.classList.toggle('ready', isAiReady()); }
+  function updateRealmHud() {
+    const info = Engine.getRealmInfo(Engine.loadMeta().cultivationXp);
+    if ($('hudRealmName')) $('hudRealmName').textContent = info.realm.name;
+    if ($('hudRealmBar')) $('hudRealmBar').style.width = info.pct + '%';
+    if ($('hudRealmXp')) $('hudRealmXp').textContent = info.isMax ? (info.xp + ' 修为 · 圆满') : (info.inStage + ' / ' + info.needInStage + ' 修为');
+  }
   function awardCultivation(amount, showArenaFloat) {
     const res = Engine.gainCultivation(state.run, amount);
     updateRealmHud();
-    if (showArenaFloat && res.gain > 0 && state.run && !state.run.isQuickPractice) {
-      Arena.triggerXpGain(res.gain);
-    }
+    if (showArenaFloat && res.gain > 0 && state.run && !state.run.isQuickPractice) Arena.triggerXpGain(res.gain);
     if (res.brokeThrough) {
       Sound.SFX.breakthrough();
-      if (state.view === 'combat' && state.run && !state.run.isQuickPractice) {
-        Arena.triggerBreakthrough(res.realm.name);
-      }
+      if (state.view === 'combat' && state.run && !state.run.isQuickPractice) Arena.triggerBreakthrough(res.realm.name);
       showToast('境界突破！晋升【' + res.realm.name + '】（' + res.realm.bandHint + '）');
     }
     return res;
@@ -181,18 +231,12 @@
   function updateTopHud() {
     updateRealmHud();
     const hud = $('runHud');
-    const homeBtn = $('navHomeBtn');
-    const practiceBtn = $('navPracticeBtn');
-    const mapBtn = $('navMapBtn');
-    const vocabBtn = $('navVocabBtn');
-
     const isQuick = Boolean(state.view === 'combat' && state.run && state.run.isQuickPractice);
-    const isClimb = Boolean((state.view === 'map' || state.view === 'rest' || state.view === 'loot' || (state.view === 'combat' && state.run && !state.run.isQuickPractice)));
-
-    if (homeBtn) homeBtn.classList.toggle('active', state.view === 'title');
-    if (practiceBtn) practiceBtn.classList.toggle('active', isQuick);
-    if (mapBtn) mapBtn.classList.toggle('active', isClimb);
-    if (vocabBtn) vocabBtn.classList.toggle('active', state.view === 'vocab');
+    const isClimb = Boolean(state.view === 'map' || state.view === 'rest' || state.view === 'loot' || (state.view === 'combat' && state.run && !state.run.isQuickPractice));
+    if ($('navHomeBtn')) $('navHomeBtn').classList.toggle('active', state.view === 'title');
+    if ($('navPracticeBtn')) $('navPracticeBtn').classList.toggle('active', isQuick);
+    if ($('navMapBtn')) $('navMapBtn').classList.toggle('active', isClimb);
+    if ($('navVocabBtn')) $('navVocabBtn').classList.toggle('active', state.view === 'vocab');
     updateBackBar();
 
     if (!hud) return;
@@ -208,10 +252,7 @@
   }
 
   function stopRoundTimer() {
-    if (state.timerIntervalId) {
-      clearInterval(state.timerIntervalId);
-      state.timerIntervalId = null;
-    }
+    if (state.timerIntervalId) { clearInterval(state.timerIntervalId); state.timerIntervalId = null; }
   }
 
   function startRoundTimer() {
@@ -229,7 +270,6 @@
       const sec = Math.floor((Date.now() - curC.roundStartedAt) / 1000);
       const target = Engine.getTargetSec(curC.mode);
       const paceActive = !curC.isQuickPractice && Engine.isPacePressureActive(null, curC.enemy);
-
       if (paceActive && sec > target && curC.enemy && curC.enemy.hp > 0) {
         const wantedTicks = Math.min(3, 1 + Math.floor((sec - target - 1) / 15));
         while ((curC.overtimeShieldTicks || 0) < wantedTicks) {
@@ -244,10 +284,8 @@
           }
         }
       }
-
       if (badge) {
-        let suffix = '';
-        if (curC.overtimeShieldTotal > 0) suffix = ' · 敌盾+' + curC.overtimeShieldTotal;
+        const suffix = curC.overtimeShieldTotal > 0 ? (' · 敌盾+' + curC.overtimeShieldTotal) : '';
         badge.textContent = '用时 ' + sec + 's / 建议 ' + target + 's' + suffix;
         badge.classList.toggle('overtime', sec > target);
       }
@@ -267,21 +305,16 @@
   function renderTimerPillHtml(mode) {
     const c = state.combat;
     const target = Engine.getTargetSec(mode);
-    const sec = (c && c.turnResolved && c.lastElapsedMs)
-      ? (c.lastElapsedMs / 1000).toFixed(1)
-      : (c && c.roundStartedAt ? Math.floor((Date.now() - c.roundStartedAt) / 1000) : 0);
-    const over = Number(sec) > target;
-    let suffix = '';
-    if (c && c.overtimeShieldTotal > 0) suffix = ' · 敌盾+' + c.overtimeShieldTotal;
-    return '<span class="timer-pill' + (over ? ' overtime' : '') + '" id="questionTimerBadge">用时 ' + sec + 's / 建议 ' + target + 's' + suffix + '</span>';
+    const sec = (c && c.turnResolved && c.lastElapsedMs) ? (c.lastElapsedMs / 1000).toFixed(1) : (c && c.roundStartedAt ? Math.floor((Date.now() - c.roundStartedAt) / 1000) : 0);
+    const suffix = (c && c.overtimeShieldTotal > 0) ? (' · 敌盾+' + c.overtimeShieldTotal) : '';
+    return '<span class="timer-pill' + (Number(sec) > target ? ' overtime' : '') + '" id="questionTimerBadge">用时 ' + sec + 's / 建议 ' + target + 's' + suffix + '</span>';
   }
 
   function buildEloMetricHtml(eloRes) {
     if (!eloRes) return '';
     const sign = eloRes.playerDelta >= 0 ? '+' : '';
-    const secStr = (eloRes.timeMs / 1000).toFixed(1) + 's';
     return '<div class="elo-metric-strip">' +
-      '<span class="elo-chip">耗时 ' + secStr + (eloRes.overtime ? '（超时）' : '') + '</span>' +
+      '<span class="elo-chip">耗时 ' + (eloRes.timeMs / 1000).toFixed(1) + 's' + (eloRes.overtime ? '（超时）' : '') + '</span>' +
       '<span class="elo-chip">估分 ' + Engine.escapeHtml(eloRes.bandAfter) + '</span>' +
       '<span class="elo-chip ' + (eloRes.playerDelta >= 0 ? 'up' : 'down') + '">能力分 ' + eloRes.playerBefore + ' → ' + eloRes.playerAfter + ' (' + sign + eloRes.playerDelta + ')</span>' +
       '<span class="elo-chip">题难分 ' + eloRes.itemBefore + ' → ' + eloRes.itemAfter + '</span>' +
@@ -289,10 +322,7 @@
   }
 
   function stopWaveAnim() {
-    if (state.waveAnimId) {
-      cancelAnimationFrame(state.waveAnimId);
-      state.waveAnimId = null;
-    }
+    if (state.waveAnimId) { cancelAnimationFrame(state.waveAnimId); state.waveAnimId = null; }
   }
 
   function startWaveAnim(canvasId) {
@@ -301,7 +331,6 @@
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     let phase = 0;
-
     function draw() {
       const w = canvas.width = canvas.clientWidth || 240;
       const h = canvas.height = 42;
@@ -322,7 +351,8 @@
   }
 
   /* ==================== Launchers & Clean Home Screen ==================== */
-  function openVocabTrainer() {
+  function openVocabTrainer(replaceHistory) {
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
     Sound.stopSpeech();
     stopWaveAnim();
     stopRoundTimer();
@@ -336,34 +366,24 @@
         showToast: showToast,
         onExit: renderTitle,
         onSubTabChange: function (tabName) {
-          syncRoute({
-            key: 'vocab:' + tabName,
-            view: 'vocab',
-            subTab: tabName,
-            hash: tabName === 'browse' ? '#vocab-browse' : '#vocab'
-          }, false);
+          syncRoute({ key: 'vocab:' + tabName, view: 'vocab', subTab: tabName, hash: tabName === 'browse' ? '#vocab-browse' : '#vocab' }, false);
         }
       });
     }
-    syncRoute({ key: 'vocab:practice', view: 'vocab', subTab: 'practice', hash: '#vocab' }, false);
+    syncRoute({ key: 'vocab:practice', view: 'vocab', subTab: 'practice', hash: '#vocab' }, Boolean(replaceHistory));
   }
 
-  function startClimbOrResume(forceNew) {
+  function startClimbOrResume(forceNew, replaceHistory) {
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
     const saved = Engine.loadRun();
-    if (!forceNew && saved && saved.status === 'map' && Array.isArray(saved.map) && saved.map.length === 5) {
-      state.run = saved;
-    } else {
-      state.run = Engine.createNewRun('balanced');
-    }
-    UI.renderMap();
+    state.run = (!forceNew && saved && saved.status === 'map' && Array.isArray(saved.map) && saved.map.length === 5) ? saved : Engine.createNewRun('balanced');
+    UI.renderMap(Boolean(replaceHistory));
   }
 
-  function startQuickPractice(mode) {
+  function startQuickPractice(mode, replaceHistory) {
     const cleanMode = Engine.ROOM_META[mode] ? mode : 'listening_dictation';
     state.run = Engine.createQuickPracticeRun(cleanMode);
-    if (UI.startQuickPracticeView) {
-      UI.startQuickPracticeView(cleanMode);
-    }
+    if (UI.startQuickPracticeView) UI.startQuickPracticeView(cleanMode, Boolean(replaceHistory));
   }
 
   const QUICK_MODES_LISTENING = [
@@ -379,7 +399,8 @@
     { id: 'reading_summary', name: '摘要填空',    desc: '完成原文摘要填空与段落信息定位匹配' }
   ];
 
-  function renderTitle() {
+  function renderTitle(replaceHistory) {
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech();
     stopWaveAnim();
@@ -387,7 +408,7 @@
     Arena.detach();
     state.view = 'title';
     updateTopHud();
-    syncRoute({ key: 'title', view: 'title', hash: '#home' }, false);
+    syncRoute({ key: 'title', view: 'title', hash: '#home' }, Boolean(replaceHistory));
 
     const meta = Engine.loadMeta();
     const savedRun = Engine.loadRun();
@@ -397,64 +418,25 @@
     const vocabStats = global.SpireVocabTrainer ? global.SpireVocabTrainer.getStats() : { totalWords: 1616, masteredCount: 0 };
 
     const renderModeBtn = function (m, skillCls) {
-      return '<button type="button" class="quick-mode-tile ' + skillCls + '" data-quick-mode="' + m.id + '">' +
-        '<span class="qm-name">' + Engine.escapeHtml(m.name) + '</span>' +
-        '<span class="qm-desc">' + Engine.escapeHtml(m.desc) + '</span>' +
-      '</button>';
+      return '<button type="button" class="quick-mode-tile ' + skillCls + '" data-quick-mode="' + m.id + '"><span class="qm-name">' + Engine.escapeHtml(m.name) + '</span><span class="qm-desc">' + Engine.escapeHtml(m.desc) + '</span></button>';
     };
 
-    const climbBtnText = hasSaved5
-      ? ('继续 5 关闯关（第 ' + (savedRun.floor || 1) + '/5 关）')
-      : '开始 5 关闯关';
+    const climbBtnText = hasSaved5 ? ('继续 5 关闯关（第 ' + (savedRun.floor || 1) + '/5 关）') : '开始 5 关闯关';
 
     $('stage').innerHTML =
-      '<section class="title-stage">' +
-        '<div class="home-shell">' +
-          '<header class="home-hero">' +
-            '<h1 class="title-h1">词境飞升</h1>' +
-            '<p class="title-sub">国风雅思听读训练：答对真题即可出剑退敌、积累修为，答错自动记入错题本并定位弱项。</p>' +
-          '</header>' +
-
-          '<section class="home-block" aria-labelledby="quickPracticeHeading">' +
-            '<div class="home-block-head">' +
-              '<h2 id="quickPracticeHeading">自由选题直练</h2>' +
-              '<span class="muted-note">点选任意雅思题型，1 秒直接做题（零血量压力，照常涨修为与记错题）</span>' +
-            '</div>' +
-            '<div class="quick-group-label">雅思听力（3 类）</div>' +
-            '<div class="quick-mode-grid cols-3">' +
-              QUICK_MODES_LISTENING.map(function (m) { return renderModeBtn(m, 'skill-l'); }).join('') +
-            '</div>' +
-            '<div class="quick-group-label" style="margin-top:14px;">雅思阅读（4 类）</div>' +
-            '<div class="quick-mode-grid cols-4">' +
-              QUICK_MODES_READING.map(function (m) { return renderModeBtn(m, 'skill-r'); }).join('') +
-            '</div>' +
-          '</section>' +
-
-          '<div class="home-feature-row">' +
-            '<section class="home-block home-feature-card">' +
-              '<h2>5 关快节奏闯关</h2>' +
-              '<p class="home-feature-desc">每局共 5 关（听读试炼 → 错题复仇 → 灵泉回血 → 首领战），约 5 分钟打完一局。答对出剑伤敌，答错扣气血。</p>' +
-              '<div class="home-card-actions">' +
-                '<button type="button" class="primary-btn" id="startRunBtn">' + Engine.escapeHtml(climbBtnText) + '</button>' +
-                (hasSaved5 ? '<button type="button" class="ghost-btn" id="restartRunBtn">重新开局</button>' : '') +
-              '</div>' +
-            '</section>' +
-
-            '<section class="home-block home-feature-card">' +
-              '<h2>1616 核心词语音听写</h2>' +
-              '<p class="home-feature-desc">播报英文发音并拼写单词；拼错闪现提示一次，直至拼对才进入下一词，夯实听力拼写基础（已掌握 ' + vocabStats.masteredCount + ' / ' + vocabStats.totalWords + ' 词）。</p>' +
-              '<div class="home-card-actions">' +
-                '<button type="button" class="primary-btn" id="openVocabFromTitleBtn">开始听写背词</button>' +
-              '</div>' +
-            '</section>' +
-          '</div>' +
-
-          '<footer class="home-status-bar">' +
-            '<span>当前修为：<strong>' + Engine.escapeHtml(rInfo.realm.name) + '</strong>（' + rInfo.xp + ' 修为） · 累计已答 ' + totalAnswered + ' 题 · 待复习错题 ' + meta.nemesisPool.length + ' 题</span>' +
-            '<button type="button" class="text-link-btn" id="homeOpenCodexBtn">查看错题本与七维能力诊断 →</button>' +
-          '</footer>' +
+      '<section class="title-stage"><div class="home-shell">' +
+        '<header class="home-hero"><h1 class="title-h1">词境飞升</h1><p class="title-sub">国风雅思听读训练：答对真题即可出剑退敌、积累修为，答错自动记入错题本并定位弱项。</p></header>' +
+        '<section class="home-block" aria-labelledby="quickPracticeHeading">' +
+          '<div class="home-block-head"><h2 id="quickPracticeHeading">自由选题直练</h2><span class="muted-note">点选任意雅思题型，1 秒直接做题（零血量压力，照常涨修为与记错题）</span></div>' +
+          '<div class="quick-group-label">雅思听力（3 类）</div><div class="quick-mode-grid cols-3">' + QUICK_MODES_LISTENING.map(function (m) { return renderModeBtn(m, 'skill-l'); }).join('') + '</div>' +
+          '<div class="quick-group-label" style="margin-top:14px;">雅思阅读（4 类）</div><div class="quick-mode-grid cols-4">' + QUICK_MODES_READING.map(function (m) { return renderModeBtn(m, 'skill-r'); }).join('') + '</div>' +
+        '</section>' +
+        '<div class="home-feature-row">' +
+          '<section class="home-block home-feature-card"><h2>5 关快节奏闯关</h2><p class="home-feature-desc">每局共 5 关（听读试炼 → 错题复仇 → 灵泉回血 → 首领战），约 5 分钟打完一局。答对出剑伤敌，答错扣气血。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="startRunBtn">' + Engine.escapeHtml(climbBtnText) + '</button>' + (hasSaved5 ? '<button type="button" class="ghost-btn" id="restartRunBtn">重新开局</button>' : '') + '</div></section>' +
+          '<section class="home-block home-feature-card"><h2>1616 核心词语音听写</h2><p class="home-feature-desc">播报英文发音并拼写单词；拼错闪现提示一次，直至拼对才进入下一词，夯实听力拼写基础（已掌握 ' + vocabStats.masteredCount + ' / ' + vocabStats.totalWords + ' 词）。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="openVocabFromTitleBtn">开始听写背词</button></div></section>' +
         '</div>' +
-      '</section>';
+        '<footer class="home-status-bar"><span>当前修为：<strong>' + Engine.escapeHtml(rInfo.realm.name) + '</strong>（' + rInfo.xp + ' 修为） · 累计已答 ' + totalAnswered + ' 题 · 待复习错题 ' + meta.nemesisPool.length + ' 题</span><button type="button" class="text-link-btn" id="homeOpenCodexBtn">查看错题本与七维能力诊断 →</button></footer>' +
+      '</div></section>';
 
     document.querySelectorAll('[data-quick-mode]').forEach(function (btn) { btn.addEventListener('click', function () { Sound.SFX.click(); startQuickPractice(btn.getAttribute('data-quick-mode')); }); });
     $('startRunBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
@@ -463,31 +445,61 @@
     $('homeOpenCodexBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openCodexDialog('analytics'); });
   }
 
-  /* ==================== Optional API Settings Dialog ==================== */
+  /* ==================== Optional API Settings Dialog (Hardened) ==================== */
+  function refreshApiUrlWarning() {
+    const warn = $('apiUrlWarn');
+    if (!warn) return;
+    const checked = document.querySelector('input[name="protocol"]:checked');
+    const proto = checked ? checked.value : 'gemini';
+    if (proto === 'antigravity') { warn.hidden = true; return; }
+    const check = API.validateBaseUrl($('apiBaseUrlInput').value, proto);
+    if (!check.ok) {
+      warn.hidden = false;
+      warn.className = 'api-url-warn bad';
+      warn.textContent = '⚠ ' + check.error;
+    } else if (!check.trusted) {
+      warn.hidden = false;
+      warn.className = 'api-url-warn';
+      warn.textContent = '⚠ 注意：' + check.host + ' 是自定义第三方接口域名，保存后你的 API Key 将直接发往该地址，请务必确认其可信。';
+    } else {
+      warn.hidden = true;
+    }
+  }
+
   function openApiDialog() {
     const dlg = $('apiDialog'); const cfg = API.loadConfig();
     const isWeb = API.isStaticWebMode && API.isStaticWebMode();
+    const activeProto = (isWeb && cfg.protocol === 'antigravity') ? 'gemini' : cfg.protocol;
     $('geminiModelPresets').innerHTML = API.GEMINI_MODELS.map(function (m) { return '<option value="' + m.value + '">' + Engine.escapeHtml(m.label) + '</option>'; }).join('');
     $('agyModelSelect').innerHTML = API.AGY_MODELS.map(function (m) { return '<option value="' + m.value + '">' + Engine.escapeHtml(m.label) + '</option>'; }).join('');
     document.querySelectorAll('input[name="protocol"]').forEach(function (r) {
       const optWrap = r.closest('.seg-opt');
       if (r.value === 'antigravity' && optWrap) optWrap.hidden = isWeb;
-      r.checked = (r.value === (isWeb && cfg.protocol === 'antigravity' ? 'gemini' : cfg.protocol));
+      r.checked = (r.value === activeProto);
     });
     $('apiKeyInput').value = cfg.apiKey; $('apiBaseUrlInput').value = cfg.baseUrl; $('apiModelInput').value = cfg.model;
+    if ($('apiSessionOnlyCheck')) $('apiSessionOnlyCheck').checked = cfg.sessionOnlyKey !== false;
     $('agyModelSelect').value = cfg.agyModel || ''; $('targetBandSelect').value = cfg.targetBand || '6.5';
     $('customTopicInput').value = cfg.customTopic || ''; $('autoAiRoomsCheck').checked = Boolean(cfg.autoAiRooms);
     $('apiTestMsg').hidden = true;
-    syncProtocolFields(isWeb && cfg.protocol === 'antigravity' ? 'gemini' : cfg.protocol);
+    state.lastApiProto = activeProto;
+    state.lastApiHost = API.validateBaseUrl(cfg.baseUrl, activeProto).host || '';
+    syncProtocolFields(activeProto, false);
+    refreshApiUrlWarning();
     pushModalHistory('apiDialog');
     dlg.showModal();
   }
 
-  function syncProtocolFields(proto) {
+  function syncProtocolFields(proto, isUserSwitch) {
     const isAgy = proto === 'antigravity';
     $('apiKeyFields').hidden = isAgy; $('agyBridgeFields').hidden = !isAgy;
+    if (isUserSwitch && proto !== state.lastApiProto && $('apiKeyInput').value) {
+      $('apiKeyInput').value = '';
+      showToast('已切换接入协议并自动清空 API Key，请填入对应平台的新 Key');
+    }
+    state.lastApiProto = proto;
     if (isAgy) {
-      $('agyBridgeStatus').textContent = state.serverInfo.agyInstalled ? ('本地 Antigravity CLI 桥接已就绪（' + (state.serverInfo.version || '已安装') + '），免外部 Key 即用。') : '未检测到本地 agy 命令，请切换 Gemini API 或 OpenAI 兼容接口。';
+      $('agyBridgeStatus').textContent = state.serverInfo.agyInstalled ? ('本地 Antigravity CLI 桥接已就绪（' + (state.serverInfo.version || '已安装') + '）。') : '未检测到本地 agy 命令，请切换 Gemini 或 OpenAI 兼容接口。';
     } else if (proto === 'gemini') {
       if (!$('apiBaseUrlInput').value || /openai|deepseek/i.test($('apiBaseUrlInput').value)) $('apiBaseUrlInput').value = 'https://generativelanguage.googleapis.com';
       if (!$('apiModelInput').value || /gpt|deepseek/i.test($('apiModelInput').value)) $('apiModelInput').value = 'gemini-helium';
@@ -495,11 +507,13 @@
       if (!$('apiBaseUrlInput').value || /googleapis/i.test($('apiBaseUrlInput').value)) $('apiBaseUrlInput').value = 'https://api.deepseek.com';
       if (!$('apiModelInput').value || /^gemini/i.test($('apiModelInput').value)) $('apiModelInput').value = 'deepseek-chat';
     }
+    state.lastApiHost = API.validateBaseUrl($('apiBaseUrlInput').value, proto).host || '';
+    refreshApiUrlWarning();
   }
 
   function readApiForm() {
     const checked = document.querySelector('input[name="protocol"]:checked');
-    return { protocol: checked ? checked.value : 'gemini', apiKey: $('apiKeyInput').value.trim(), baseUrl: $('apiBaseUrlInput').value.trim(), model: $('apiModelInput').value.trim(), agyModel: $('agyModelSelect').value, targetBand: $('targetBandSelect').value, customTopic: $('customTopicInput').value.trim() || '学术随机', autoAiRooms: $('autoAiRoomsCheck').checked };
+    return { protocol: checked ? checked.value : 'gemini', apiKey: $('apiKeyInput').value.trim(), sessionOnlyKey: $('apiSessionOnlyCheck') ? $('apiSessionOnlyCheck').checked : true, baseUrl: $('apiBaseUrlInput').value.trim(), model: $('apiModelInput').value.trim(), agyModel: $('agyModelSelect').value, targetBand: $('targetBandSelect').value, customTopic: $('customTopicInput').value.trim() || '学术随机', autoAiRooms: $('autoAiRoomsCheck').checked };
   }
 
   /* ==================== Global Shell Wiring & Bootstrap ==================== */
@@ -515,18 +529,32 @@
     $('navApiBtn').addEventListener('click', function () { Sound.SFX.click(); openApiDialog(); });
     $('navMuteBtn').addEventListener('click', function () { const m = Sound.setMuted(!Sound.isMuted()); $('navMuteBtn').textContent = m ? '🔇' : '🔊'; showToast(m ? '音效已静音' : '音效已开启'); });
 
+    if ($('consentAcceptBtn')) $('consentAcceptBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('granted'); updateConsentBanner(); showToast('已同意匿名课题统计，随时可在「错题与报告」关闭或删除'); });
+    if ($('consentDeclineBtn')) $('consentDeclineBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('declined'); updateConsentBanner(); showToast('已设为仅本地使用，不会向云端上报任何数据'); });
+
     document.querySelectorAll('[data-close-dialog]').forEach(function (btn) { btn.addEventListener('click', function () { const dlg = $(btn.getAttribute('data-close-dialog')); if (dlg) dlg.close(); }); });
     document.querySelectorAll('dialog.spire-dialog').forEach(function (dlg) {
       dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
-      dlg.addEventListener('close', function () { clearModalHistoryIfNeeded(); });
+      dlg.addEventListener('close', function () { handleDialogCloseCleanup(dlg.id); });
     });
 
-    if (typeof window !== 'undefined' && window.addEventListener) {
-      window.addEventListener('popstate', handlePopState);
-    }
+    if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('popstate', handlePopState);
 
-    document.querySelectorAll('input[name="protocol"]').forEach(function (r) { r.addEventListener('change', function () { syncProtocolFields(r.value); }); });
+    document.querySelectorAll('input[name="protocol"]').forEach(function (r) { r.addEventListener('change', function () { syncProtocolFields(r.value, true); }); });
+    $('apiBaseUrlInput').addEventListener('input', refreshApiUrlWarning);
+    $('apiBaseUrlInput').addEventListener('change', function () {
+      const checked = document.querySelector('input[name="protocol"]:checked');
+      const proto = checked ? checked.value : 'gemini';
+      const nextHost = API.validateBaseUrl($('apiBaseUrlInput').value, proto).host || '';
+      if (state.lastApiHost && nextHost && nextHost !== state.lastApiHost && $('apiKeyInput').value) {
+        $('apiKeyInput').value = '';
+        showToast('检测到接口域名变更为 ' + nextHost + '，已清空原 API Key 防误发');
+      }
+      state.lastApiHost = nextHost;
+      refreshApiUrlWarning();
+    });
     $('toggleKeyVisBtn').addEventListener('click', function () { const inp = $('apiKeyInput'); const h = inp.type === 'password'; inp.type = h ? 'text' : 'password'; $('toggleKeyVisBtn').textContent = h ? '隐藏' : '显示'; });
+    if ($('clearApiKeyBtn')) $('clearApiKeyBtn').addEventListener('click', function () { API.clearApiKey(); $('apiKeyInput').value = ''; $('autoAiRoomsCheck').checked = false; updateApiStatusDot(); showToast('已清除浏览器中的 API Key'); if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody(); });
     $('testApiBtn').addEventListener('click', async function () {
       const msg = $('apiTestMsg'); msg.hidden = false; msg.className = 'api-test-msg'; msg.textContent = '正在测试连通性…';
       try { await API.testConnection(readApiForm()); msg.className = 'api-test-msg ok'; msg.textContent = '接口已接通！刷题时可随时调用 AI 生成新题。'; }
@@ -534,11 +562,15 @@
     });
     $('apiForm').addEventListener('submit', function (e) {
       e.preventDefault();
-      API.saveConfig(readApiForm());
-      updateApiStatusDot();
-      $('apiDialog').close();
-      showToast('AI 扩展配置已保存');
-      if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody();
+      try {
+        API.saveConfig(readApiForm());
+        updateApiStatusDot();
+        $('apiDialog').close();
+        showToast('AI 扩展配置已保存');
+        if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody();
+      } catch (err) {
+        const msg = $('apiTestMsg'); msg.hidden = false; msg.className = 'api-test-msg bad'; msg.textContent = err.message;
+      }
     });
 
     if (UI.bindCodexEvents) UI.bindCodexEvents();
@@ -553,29 +585,24 @@
           if (typeof active.blur === 'function') active.blur();
           return;
         }
-        if (state.view !== 'title') {
-          e.preventDefault();
-          goBack();
-          return;
-        }
+        if (state.view !== 'title') { e.preventDefault(); goBack(); return; }
       }
       if (UI.handleCombatKeydown) UI.handleCombatKeydown(e);
     });
   }
 
   async function init() {
+    if (Engine.setStorageErrorHandler) Engine.setStorageErrorHandler(function (msg) { showToast(msg); });
     if (global.SpireTelemetry) global.SpireTelemetry.init();
     const isWeb = Boolean(API.isStaticWebMode && API.isStaticWebMode());
     if (isWeb) {
       if ($('syncNotebookBtn')) $('syncNotebookBtn').hidden = true;
-      // Hide local-only Cambridge PDF/MP3 archive button on public web to keep header clean
       if ($('navAudioBtn')) $('navAudioBtn').hidden = true;
     }
-    Sound.onSpeakingChange(function (playing) {
-      if (UI.syncAudioButtons) UI.syncAudioButtons(playing);
-    });
+    Sound.onSpeakingChange(function (playing) { if (UI.syncAudioButtons) UI.syncAudioButtons(playing); });
     bindGlobalEvents();
-    renderTitle();
+    hydrateInitialRoute();
+    updateConsentBanner();
     state.serverInfo = await API.checkServerHealth();
     Sound.setServerTts(state.serverInfo.ttsReady, state.serverInfo.ttsVoice);
     if (state.serverInfo.server && state.serverInfo.audioCount > 0) {
@@ -593,30 +620,16 @@
   }
 
   const UI = {
-    $: $,
-    state: state,
-    showToast: showToast,
-    isAiReady: isAiReady,
-    updateApiStatusDot: updateApiStatusDot,
-    updateRealmHud: updateRealmHud,
-    awardCultivation: awardCultivation,
-    updateTopHud: updateTopHud,
-    syncRoute: syncRoute,
-    pushModalHistory: pushModalHistory,
-    updateBackBar: updateBackBar,
-    goBack: goBack,
-    stopRoundTimer: stopRoundTimer,
-    startRoundTimer: startRoundTimer,
-    getRoundElapsedMs: getRoundElapsedMs,
-    renderTimerPillHtml: renderTimerPillHtml,
-    buildEloMetricHtml: buildEloMetricHtml,
-    stopWaveAnim: stopWaveAnim,
-    startWaveAnim: startWaveAnim,
-    openVocabTrainer: openVocabTrainer,
-    startClimbOrResume: startClimbOrResume,
-    startQuickPractice: startQuickPractice,
-    renderTitle: renderTitle,
-    openApiDialog: openApiDialog
+    $: $, state: state, showToast: showToast, updateConsentBanner: updateConsentBanner,
+    isAiReady: isAiReady, updateApiStatusDot: updateApiStatusDot, updateRealmHud: updateRealmHud,
+    awardCultivation: awardCultivation, updateTopHud: updateTopHud,
+    syncRoute: syncRoute, pushModalHistory: pushModalHistory, updateBackBar: updateBackBar, goBack: goBack,
+    hydrateInitialRoute: hydrateInitialRoute,
+    stopRoundTimer: stopRoundTimer, startRoundTimer: startRoundTimer, getRoundElapsedMs: getRoundElapsedMs,
+    renderTimerPillHtml: renderTimerPillHtml, buildEloMetricHtml: buildEloMetricHtml,
+    stopWaveAnim: stopWaveAnim, startWaveAnim: startWaveAnim,
+    openVocabTrainer: openVocabTrainer, startClimbOrResume: startClimbOrResume,
+    startQuickPractice: startQuickPractice, renderTitle: renderTitle, openApiDialog: openApiDialog
   };
 
   global.SpireUI = UI;

@@ -27,7 +27,8 @@
   }
 
   /* ==================== 5-Stage Fast Climb Map (5 关快节奏闯关) ==================== */
-  function renderMap() {
+  function renderMap(replaceHistory) {
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech();
     UI.stopWaveAnim();
@@ -42,7 +43,7 @@
     const run = state.run;
     Engine.saveRun(run);
     UI.updateTopHud();
-    if (UI.syncRoute) UI.syncRoute({ key: 'map', view: 'map', hash: '#climb' }, false);
+    if (UI.syncRoute) UI.syncRoute({ key: 'map', view: 'map', hash: '#climb' }, Boolean(replaceHistory));
 
     const selectable = Engine.getSelectableNodeIds(run);
     const meta = Engine.loadMeta();

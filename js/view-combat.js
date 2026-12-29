@@ -11,6 +11,18 @@
   const $ = UI.$;
   const state = UI.state;
 
+  let aiRequestSeq = 0;
+  let activeAiAbort = null;
+
+  function cancelPendingAi() {
+    aiRequestSeq += 1;
+    if (activeAiAbort) {
+      try { activeAiAbort.abort(); } catch (e) {}
+      activeAiAbort = null;
+    }
+    if (state.combat) state.combat.loadingAi = false;
+  }
+
   const ALL_PRACTICE_MODES = [
     { id: 'listening_dictation',  label: '听力填空', skill: 'listening' },
     { id: 'listening_distractor', label: '听力干扰', skill: 'listening' },
@@ -22,7 +34,8 @@
   ];
 
   /* ==================== Launchers: 5-Stage Climb Combat & Quick Practice ==================== */
-  function startQuickPracticeView(mode) {
+  function startQuickPracticeView(mode, replaceHistory) {
+    cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech();
     UI.stopWaveAnim();
@@ -72,12 +85,13 @@
     };
 
     UI.updateTopHud();
-    if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + cleanMode, view: 'practice', mode: cleanMode, hash: '#practice-' + cleanMode }, false);
+    if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + cleanMode, view: 'practice', mode: cleanMode, hash: '#practice-' + cleanMode }, Boolean(replaceHistory));
     $('stage').innerHTML = '<div class="combat-wrap quick-practice-wrap" id="combatWrap"><div id="combatBody"></div></div>';
     loadNextRoundItem(false);
   }
 
   function startCombat(node) {
+    cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     const run = state.run;
     Engine.advanceReviewSeq();
@@ -250,26 +264,39 @@
       }
     }
 
+    cancelPendingAi();
     const pickOpts = { excludeNemesisKeys: c.seenNemesisKeys };
     const cfg = API.loadConfig();
     const canAi = c.mode !== 'listening_map' && UI.isAiReady();
     if (forceAi || (cfg.autoAiRooms && canAi)) {
+      const reqSeq = ++aiRequestSeq;
+      const reqMode = c.mode;
+      const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      activeAiAbort = ac;
       c.loadingAi = true;
       UI.stopRoundTimer();
       syncArena();
       renderCombatBody();
       const weakWords = Engine.loadMeta().nemesisPool.map(function (m) { return m.correctAnswer; }).filter(Boolean);
-      API.generateEncounter(c.mode, { band: cfg.targetBand, topic: cfg.customTopic, weakWords: weakWords })
+      API.generateEncounter(reqMode, {
+        band: cfg.targetBand,
+        topic: cfg.customTopic,
+        weakWords: weakWords,
+        signal: ac ? ac.signal : undefined
+      })
         .then(function (aiItem) {
-          if (state.combat !== c) return;
+          if (state.view !== 'combat' || state.combat !== c || reqSeq !== aiRequestSeq || c.mode !== reqMode) return;
+          if (activeAiAbort === ac) activeAiAbort = null;
           c.loadingAi = false;
           applyEncounterItem(aiItem);
           UI.showToast('AI 已生成新题（Band ' + (aiItem.band || cfg.targetBand) + '）');
         })
         .catch(function (err) {
-          if (state.combat !== c) return;
+          if (state.view !== 'combat' || state.combat !== c || reqSeq !== aiRequestSeq || c.mode !== reqMode) return;
+          if (activeAiAbort === ac) activeAiAbort = null;
           c.loadingAi = false;
-          UI.showToast('AI 出题失败，已切换内置精编题库：' + err.message);
+          if (err && err.name === 'AbortError') return;
+          UI.showToast('AI 出题失败，已切换内置精编题库：' + (err && err.message ? err.message : '网络异常'));
           applyEncounterItem(Engine.pickFromBank(run, c.mode, !c.isQuickPractice && c.enemy.isElite, pickOpts));
         });
       return;
@@ -432,7 +459,6 @@
     UI.awardCultivation(xpGain, true);
     Engine.saveRun(run);
     UI.updateTopHud();
-    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     syncArena();
 
     return { dmg: dmg, xpGain: xpGain, extraNote: ' · +' + xpGain + ' 修为' };
@@ -462,7 +488,6 @@
     Arena.triggerEnemyStrike(hpLoss, blocked);
     Engine.saveRun(run);
     UI.updateTopHud();
-    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     syncArena();
     return { rawAtk: rawAtk, blocked: blocked, hpLoss: hpLoss, halfNote: '' };
   }
@@ -526,7 +551,6 @@
     state.view = 'loot';
     Engine.saveRun(run);
     UI.updateTopHud();
-    if (UI.syncRoute) UI.syncRoute({ key: 'stage:' + (node.floor || 1), view: 'stage', hash: '#climb-stage-' + (node.floor || 1) }, false);
     UI.renderLoot();
   }
 
@@ -1349,6 +1373,7 @@
     }
   }
 
+  UI.cancelPendingAi = cancelPendingAi;
   UI.startCombat = startCombat;
   UI.startQuickPracticeView = startQuickPracticeView;
   UI.syncArena = syncArena;

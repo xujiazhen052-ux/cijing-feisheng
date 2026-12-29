@@ -2,6 +2,7 @@
   'use strict';
 
   const PARTICIPANT_KEY = 'synonym_spire_participant_v1';
+  const CONSENT_KEY = 'synonym_spire_telemetry_consent_v1';
   const QUEUE_KEY = 'synonym_spire_sync_queue_v1';
   const SYNCED_COUNT_KEY = 'synonym_spire_synced_count_v1';
 
@@ -19,11 +20,38 @@
     }, root.telemetry || {});
   }
 
-  function isCloudEnabled() {
+  function isCloudConfigured() {
     const cfg = getCfg();
     if (cfg.provider === 'worker') return Boolean(cfg.workerEndpoint);
     if (cfg.provider === 'supabase') return Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey);
     return false;
+  }
+
+  function getConsent() {
+    try {
+      const v = localStorage.getItem(CONSENT_KEY);
+      if (v === 'granted' || v === 'declined') return v;
+    } catch (e) {}
+    return '';
+  }
+
+  function setConsent(val) {
+    const clean = val === 'granted' ? 'granted' : 'declined';
+    try { localStorage.setItem(CONSENT_KEY, clean); } catch (e) {}
+    if (clean === 'declined') {
+      saveQueue([]);
+    } else if (isCloudConfigured()) {
+      flushQueue();
+    }
+    return clean;
+  }
+
+  function needsConsentPrompt() {
+    return isCloudConfigured() && getConsent() === '';
+  }
+
+  function isCloudEnabled() {
+    return isCloudConfigured() && getConsent() === 'granted';
   }
 
   function randomParticipantId() {
@@ -33,16 +61,37 @@
     return code;
   }
 
+  function randomOwnerToken() {
+    try {
+      if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        global.crypto.getRandomValues(bytes);
+        return Array.from(bytes).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      }
+    } catch (e) {}
+    const chars = '0123456789abcdef';
+    let out = '';
+    for (let i = 0; i < 32; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    return out;
+  }
+
   function loadParticipant() {
     try {
       const raw = localStorage.getItem(PARTICIPANT_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.id) return parsed;
+        if (parsed && parsed.id) {
+          if (!parsed.token || String(parsed.token).length < 16) {
+            parsed.token = randomOwnerToken();
+            saveParticipant(parsed);
+          }
+          return parsed;
+        }
       }
     } catch (e) {}
     const created = {
       id: randomParticipantId(),
+      token: randomOwnerToken(),
       alias: '',
       assignedGroup: '',
       createdAt: new Date().toISOString()
@@ -67,9 +116,7 @@
       const raw = localStorage.getItem(QUEUE_KEY);
       const arr = raw ? JSON.parse(raw) : [];
       return Array.isArray(arr) ? arr : [];
-    } catch (e) {
-      return [];
-    }
+    } catch (e) { return []; }
   }
 
   function saveQueue(arr) {
@@ -83,8 +130,12 @@
     try { return Number(localStorage.getItem(SYNCED_COUNT_KEY) || 0) || 0; } catch (e) { return 0; }
   }
 
+  function setSyncedCount(val) {
+    try { localStorage.setItem(SYNCED_COUNT_KEY, String(Math.max(0, Number(val) || 0))); } catch (e) {}
+  }
+
   function bumpSyncedCount(delta) {
-    try { localStorage.setItem(SYNCED_COUNT_KEY, String(getSyncedCount() + (Number(delta) || 0))); } catch (e) {}
+    setSyncedCount(getSyncedCount() + (Number(delta) || 0));
   }
 
   function enqueue(item) {
@@ -105,6 +156,7 @@
         attempt_id: String(logEntry.attemptId || ''),
         study_cohort: String(cfg.studyCohort || 'default'),
         participant_id: p.id,
+        participant_token: p.token,
         participant_alias: p.alias || '',
         assigned_group: p.assignedGroup || '',
         ts: logEntry.ts || new Date().toISOString(),
@@ -140,6 +192,7 @@
         attempt_id: String(attemptId),
         study_cohort: String(cfg.studyCohort || 'default'),
         participant_id: p.id,
+        participant_token: p.token,
         error_tag: String(tagId),
         ts: new Date().toISOString()
       }
@@ -165,22 +218,25 @@
       'Authorization': 'Bearer ' + cfg.supabaseAnonKey
     };
     if (evt.eventType === 'error_tag') {
-      const res = await fetch(base + '/rest/v1/rpc/spire_tag_error', {
+      const res = await fetch(base + '/rest/v1/rpc/spire_tag_error_v2', {
         method: 'POST',
         headers: headers,
         body: JSON.stringify({
           p_attempt_id: evt.payload.attempt_id,
           p_participant_id: evt.payload.participant_id,
-          p_error_tag: evt.payload.error_tag
+          p_error_tag: evt.payload.error_tag,
+          p_participant_token: evt.payload.participant_token || loadParticipant().token
         })
       });
       if (!res.ok) throw new Error('Supabase RPC tag HTTP ' + res.status);
       return;
     }
+    const payload = Object.assign({}, evt.payload);
+    if (!payload.participant_token) payload.participant_token = loadParticipant().token;
     const res = await fetch(base + '/rest/v1/rpc/spire_record_attempt', {
       method: 'POST',
       headers: headers,
-      body: JSON.stringify({ p_payload: evt.payload })
+      body: JSON.stringify({ p_payload: payload })
     });
     if (!res.ok) throw new Error('Supabase RPC attempt HTTP ' + res.status);
   }
@@ -191,44 +247,102 @@
       return { ok: false, pending: loadQueue().length, sent: 0 };
     }
     if (flushPromise) return flushPromise;
+    if (!loadQueue().length) return { ok: true, pending: 0, sent: 0 };
 
-    flushPromise = (async function () {
+    const active = (async function () {
       const cfg = getCfg();
       let sent = 0;
-      try {
-        while (true) {
-          const q = loadQueue();
-          if (!q.length) break;
-          const head = q[0];
-          try {
-            if (cfg.provider === 'worker') await sendToWorker(cfg, head);
-            else if (cfg.provider === 'supabase') await sendToSupabase(cfg, head);
-            const latest = loadQueue();
-            latest.shift();
-            saveQueue(latest);
-            sent++;
-            bumpSyncedCount(1);
-          } catch (err) {
-            return { ok: false, pending: loadQueue().length, sent: sent };
-          }
+      while (true) {
+        if (!isCloudEnabled()) break;
+        const q = loadQueue();
+        if (!q.length) break;
+        const head = q[0];
+        try {
+          if (cfg.provider === 'worker') await sendToWorker(cfg, head);
+          else if (cfg.provider === 'supabase') await sendToSupabase(cfg, head);
+          const latest = loadQueue();
+          latest.shift();
+          saveQueue(latest);
+          sent++;
+          bumpSyncedCount(1);
+        } catch (err) {
+          return { ok: false, pending: loadQueue().length, sent: sent };
         }
-        return { ok: true, pending: 0, sent: sent };
-      } finally {
-        flushPromise = null;
       }
+      return { ok: true, pending: 0, sent: sent };
     })();
-    return flushPromise;
+
+    flushPromise = active;
+    active.finally(function () {
+      if (flushPromise === active) flushPromise = null;
+    });
+    return active;
+  }
+
+  async function deleteMyCloudData() {
+    if (!isCloudConfigured()) {
+      saveQueue([]);
+      setSyncedCount(0);
+      return { ok: true, deleted: 0 };
+    }
+    const cfg = getCfg();
+    const p = loadParticipant();
+    let deleted = 0;
+    if (cfg.provider === 'supabase') {
+      const base = String(cfg.supabaseUrl || '').replace(/\/+$/, '');
+      const res = await fetch(base + '/rest/v1/rpc/spire_delete_participant_data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': cfg.supabaseAnonKey,
+          'Authorization': 'Bearer ' + cfg.supabaseAnonKey
+        },
+        body: JSON.stringify({
+          p_participant_id: p.id,
+          p_participant_token: p.token
+        })
+      });
+      if (!res.ok) throw new Error('删除云端数据失败 (HTTP ' + res.status + ')');
+      const data = await res.json().catch(function () { return 0; });
+      deleted = Number(data) || 0;
+    } else if (cfg.provider === 'worker') {
+      const base = String(cfg.workerEndpoint || '').replace(/\/+$/, '');
+      const res = await fetch(base + '/delete-participant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ participant_id: p.id, participant_token: p.token })
+      });
+      if (!res.ok) throw new Error('删除云端数据失败 (HTTP ' + res.status + ')');
+      const data = await res.json().catch(function () { return {}; });
+      deleted = Number(data && data.deleted) || 0;
+    }
+  // Rotate local anonymous ID after erasure so if user opts back in later they get a fresh non-revoked identity
+    saveParticipant({
+      id: randomParticipantId(),
+      token: randomOwnerToken(),
+      alias: '',
+      assignedGroup: '',
+      createdAt: new Date().toISOString()
+    });
+    saveQueue([]);
+    setSyncedCount(0);
+    setConsent('declined');
+    return { ok: true, deleted: deleted };
   }
 
   function getStatus() {
     const cfg = getCfg();
     const p = loadParticipant();
+    const consent = getConsent();
     return {
+      configured: isCloudConfigured(),
       enabled: isCloudEnabled(),
+      consent: consent,
+      needsConsent: needsConsentPrompt(),
       provider: cfg.provider,
       studyCohort: cfg.studyCohort,
       workerEndpoint: cfg.workerEndpoint,
-      participant: p,
+      participant: { id: p.id, alias: p.alias || '', assignedGroup: p.assignedGroup || '' },
       pendingCount: loadQueue().length,
       syncedCount: getSyncedCount()
     };
@@ -254,12 +368,17 @@
   global.SpireTelemetry = {
     init: init,
     getCfg: getCfg,
+    isCloudConfigured: isCloudConfigured,
     isCloudEnabled: isCloudEnabled,
+    getConsent: getConsent,
+    setConsent: setConsent,
+    needsConsentPrompt: needsConsentPrompt,
     loadParticipant: loadParticipant,
     setParticipantAlias: setParticipantAlias,
     recordAttemptEvent: recordAttemptEvent,
     recordErrorTagEvent: recordErrorTagEvent,
     flushQueue: flushQueue,
+    deleteMyCloudData: deleteMyCloudData,
     getStatus: getStatus
   };
 })(window);
