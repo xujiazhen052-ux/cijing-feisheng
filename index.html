@@ -47,6 +47,7 @@
     </div>
 
     <nav class="topbar-nav" aria-label="主导航">
+      <button type="button" class="nav-btn" id="navHomeBtn" title="返回首页">首页</button>
       <button type="button" class="nav-btn" id="navPracticeBtn" title="自选 7 大雅思听读题型，1 秒直接刷题">自由练习</button>
       <button type="button" class="nav-btn" id="navMapBtn" title="5 关快节奏斩妖闯关，约 5 分钟一局">5 关闯关</button>
       <button type="button" class="nav-btn" id="navVocabBtn" title="1616 高频核心词语音听写筑基">听写背词</button>
@@ -59,6 +60,19 @@
       <button type="button" class="nav-btn icon-only" id="navMuteBtn" title="开关音效" aria-label="开关音效">🔊</button>
     </nav>
   </header>
+
+  <div class="subnav-back-bar" id="subnavBackBar" hidden>
+    <div class="subnav-back-inner">
+      <div class="subnav-back-left">
+        <button type="button" class="global-back-btn" id="globalBackBtn">
+          <span class="back-arrow" aria-hidden="true">←</span>
+          <span id="globalBackLabel">返回首页</span>
+        </button>
+        <nav class="subnav-breadcrumb" id="subnavBreadcrumb" aria-label="当前位置"></nav>
+      </div>
+      <span class="subnav-shortcut-hint">支持浏览器后退 / Esc 返回</span>
+    </div>
+  </div>
 
   <main id="stage" class="stage" aria-live="polite"></main>
 
