@@ -677,8 +677,9 @@
             '<div class="muted-note" style="line-height:1.65;">' +
               '<strong>快捷键：</strong><br>' +
               '• <code>Enter</code> 提交拼写校验<br>' +
-              '• <code>Tab</code> 常速重播当前词<br>' +
-              '• <code>Shift + Tab</code> 0.75× 慢速重播<br>' +
+              '• <code>Alt + R</code> 或 <code>F2</code> 常速重播当前词<br>' +
+              '• <code>Alt + S</code> 或 <code>Shift + F2</code> 0.75× 慢速重播<br>' +
+              '• <code>Tab</code> 正常切换按钮焦点（不劫持键盘导航）<br>' +
               '• 错拼提示期间开始输入会自动隐藏提示，强迫真回忆' +
             '</div>' +
           '</aside>' +
