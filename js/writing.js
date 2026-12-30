@@ -545,6 +545,16 @@
         error: '检测到新增文本存在大量重复填充词（有效词汇丰富度仅 ' + Math.round(stats.addedUniqueRatio * 100) + '%），请真实修改原句而非堆砌重复词。'
       };
     }
+    // Reject deletion-cheating (deleting flagged error sentences without actually rewriting them!)
+    const v1Words = countWords(v1Text);
+    const minKeepWords = v1Words >= minRewrite ? Math.round(v1Words * 0.75) : minRewrite;
+    if (stats.addedWords < 6 || stats.wordCountV2 < minKeepWords) {
+      return {
+        ok: false,
+        stats: stats,
+        error: '检测到重修稿以删句为主而缺少实质改写（有效新增仅 ' + stats.addedWords + ' 词，当前 ' + stats.wordCountV2 + ' 词）。请对照批改认真重写原问题句，不可靠删句过关！'
+      };
+    }
 
     // Targeted Error-Sentence Check: edits MUST actually modify the flagged sentenceEdits from v1Feedback
     // (appending filler sentences at the bottom while leaving flagged error sentences untouched is rejected!)
@@ -554,7 +564,7 @@
       const normV2 = normalizeSentenceForMatch(v2Text);
       const verifiable = edits.filter(function (ed) {
         const orig = normalizeSentenceForMatch(ed && ed.original);
-        return orig.length >= 12 && normV1.includes(orig);
+        return orig.length >= 10 && normV1.includes(orig);
       });
       if (verifiable.length > 0) {
         let fixedCount = 0;
@@ -562,12 +572,12 @@
           const orig = normalizeSentenceForMatch(ed.original);
           if (!normV2.includes(orig)) fixedCount++;
         });
-        const requiredFixes = Math.min(2, Math.max(1, Math.ceil(verifiable.length * 0.5)));
+        const requiredFixes = Math.min(verifiable.length, Math.max(1, Math.ceil(verifiable.length * 0.6)));
         if (fixedCount < requiredFixes) {
           return {
             ok: false,
             stats: stats,
-            error: '检测到批改指出的原错误句尚未修改（仅修改 ' + fixedCount + '/' + verifiable.length + ' 处，文末追加内容不算重修）。请对照逐句批改真正改写原问题句！'
+            error: '检测到批改指出的原错误句尚未充分修改（仅修改 ' + fixedCount + '/' + verifiable.length + ' 处，至少须改写 ' + requiredFixes + ' 处；文末追加内容不算重修）。请对照逐句批改真正改写原问题句！'
           };
         }
       }
@@ -699,7 +709,20 @@
           previousFeedback: prevFeedback || null,
           signal: signal
         });
-        return sanitizeFeedback(Object.assign({ source: 'ai' }, aiRes));
+        const cleanAi = sanitizeFeedback(Object.assign({ source: 'ai' }, aiRes));
+        // Verify AI sentenceEdits.original quotes actually come from the candidate's essay (prevents skipping rewrite check via hallucinated quotes!)
+        const normEssay = normalizeSentenceForMatch(essayText);
+        const groundedEdits = (cleanAi.sentenceEdits || []).filter(function (ed) {
+          const orig = normalizeSentenceForMatch(ed && ed.original);
+          return orig.length >= 10 && normEssay.includes(orig);
+        });
+        if (!groundedEdits.length) {
+          const fbFallback = evaluateLocally(taskType, promptObj, essayText, isRewrite, prevFeedback);
+          fbFallback.summary = '（AI 返回的逐句引文未能在原文中定位，已自动切回本地规则精诊） ' + fbFallback.summary;
+          return fbFallback;
+        }
+        cleanAi.sentenceEdits = groundedEdits;
+        return cleanAi;
       } catch (err) {
         if (err && err.name === 'AbortError') throw err;
         const fb = evaluateLocally(taskType, promptObj, essayText, isRewrite, prevFeedback);
@@ -801,6 +824,7 @@
     TASK1_PROMPTS: TASK1_PROMPTS,
     TASK2_PROMPTS: TASK2_PROMPTS,
     setStorageErrorHandler: setStorageErrorHandler,
+    formatDateKey: formatDateKey,
     countWords: countWords,
     getPromptsByType: getPromptsByType,
     getPromptById: getPromptById,

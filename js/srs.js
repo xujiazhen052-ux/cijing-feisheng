@@ -317,15 +317,33 @@
       }
     }
 
-    // Prevent stretching an already-mastered card before its scheduled dueDate (same-day / early farming guard)
-    if (existing && quality >= 3 && existing.reps >= 3 && existing.intervalDays >= 7 && existing.dueDate > todayStr && !existing.sameDayRelearn) {
+    // Prevent stretching ANY card (mastered or learning) before its scheduled dueDate!
+    if (existing && quality >= 3 && existing.dueDate > todayStr && !existing.sameDayRelearn) {
       return {
         ok: true,
         card: existing,
         nextIntervalDays: existing.intervalDays,
         dueDate: existing.dueDate,
-        earlyReviewSkipped: true
+        earlyReviewSkipped: true,
+        sameDayIdempotent: existing.lastReviewDate === todayStr
       };
+    }
+
+    // Same-day pass -> fail: put into sameDayRelearn & reset reps/dueDate tomorrow, capped to at most 1 lapse penalty per day
+    if (existing && existing.lastReviewDate === todayStr && quality < 3 && !existing.sameDayRelearn) {
+      const lapsedToday = Object.assign({}, baseCard, {
+        reps: 0,
+        lapses: (existing.lapses || 0) + 1,
+        intervalDays: 1,
+        ease: Number(Math.max(1.3, (existing.ease || 2.5) - 0.20).toFixed(2)),
+        dueDate: addDays(todayStr, 1),
+        lastReviewDate: todayStr,
+        lastQuality: quality,
+        sameDayRelearn: true
+      });
+      st.cards[id] = lapsedToday;
+      const sr = saveStore(st);
+      return { ok: sr.ok, card: lapsedToday, nextIntervalDays: 1, dueDate: lapsedToday.dueDate };
     }
 
     const next = computeNextSm2(baseCard, quality, todayStr);

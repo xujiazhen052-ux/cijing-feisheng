@@ -131,6 +131,9 @@
     const fastRushHtml = (!plan.completed && plan.fastRushPending)
       ? '<div class="plan-scale-warn">⏱ 今日题量已做完，但有效专注仅 ' + focusedMin + ' 分钟（' + (plan.mode === 'min10' ? '满 8 分钟' : '满 35 分钟') + '方计打卡，当前已保留题目修为的一半）。点「继续今日修行」再精听/复习几分钟即可自动补打卡并解锁全额修为！</div>'
       : '';
+    const lowAccHtml = (!plan.completed && plan.lowAccuracyPending)
+      ? '<div class="plan-scale-warn">🎯 今日题量已完，但正确率低于 40%（暂未打卡）。别灰心，继续巩固答对几题将正确率拉回 40% 以上即可自动完成今日打卡！</div>'
+      : '';
 
     const pendingErrs = Engine.getPendingErrorTags ? Engine.getPendingErrorTags() : [];
     const pendingErrHtml = pendingErrs.length > 0
@@ -176,6 +179,7 @@
       noticeHtml +
       bonusScaleHtml +
       fastRushHtml +
+      lowAccHtml +
       pendingErrHtml +
       adaptiveBannerHtml +
       '<ol class="daily-roadmap-list">' + segmentsHtml + '</ol>' +
@@ -605,6 +609,7 @@
   }
 
   function openDailyFlow(modeOverride, replaceHistory, requestFs) {
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('daily')) { UI.renderTitle(true); return; }
     bindGlobalDailyDialogEvents();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -720,7 +725,9 @@
       : '';
     const fastRushBanner = plan.fastRushPending
       ? '<div class="plan-scale-warn" style="margin-bottom:10px;">⏱ 题量已达成，但有效专注时长尚未满 ' + (plan.mode === 'min10' ? '8' : '35') + ' 分钟（当前 ' + Math.floor((plan.totalFocusSec || 0) / 60) + ' 分钟）。请继续精听或复习巩固，时长达标即自动补全打卡并解锁全额修为！</div>'
-      : '';
+      : (plan.lowAccuracyPending
+          ? '<div class="plan-scale-warn" style="margin-bottom:10px;">🎯 当前正确率低于 40%，暂未打卡。继续认真答对几题将正确率拉回 40% 以上即可自动打卡！</div>'
+          : '');
     $('stage').innerHTML =
       '<div class="focus-stage-shell">' +
         buildFocusBarHtml(plan) +
@@ -1072,7 +1079,11 @@
     if (totalGrant > 0) {
       UI.awardCultivation(totalGrant, false);
     }
-    if (res.fastRushPending) {
+    if (res.lowAccuracyPending) {
+      UI.showToast('当前正确率仅 ' + (res.accuracyPct || 0) + '%（需 ≥40% 才计有效打卡），请继续巩固答对几题！');
+    } else if (res.clockRollbackBlocked) {
+      UI.showToast('检测到系统日期回拨至历史日期，不予重复结算历史打卡。');
+    } else if (res.fastRushPending) {
       const remMin = Math.max(1, Math.ceil((res.fastRushRemainingSec || 60) / 60));
       UI.showToast('题量已完，但有效专注还差约 ' + remMin + ' 分钟（暂不打卡，已保留题目修为的一半；继续专注即可自动打卡）');
     }

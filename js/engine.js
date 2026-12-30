@@ -402,8 +402,39 @@
       });
       base.itemRatings = cleanRatings;
     }
+    const cleanStr = function (v, maxLen) { return typeof v === 'string' ? v.replace(/[<>]/g, '').slice(0, maxLen) : ''; };
+    const validLogModes = ['listening_dictation', 'listening_distractor', 'listening_map', 'reading_tfng', 'reading_synonym', 'reading_heading', 'reading_summary'];
     base.attemptLog = Array.isArray(parsed.attemptLog)
-      ? parsed.attemptLog.filter(function (x) { return x && typeof x === 'object' && typeof x.mode === 'string'; }).slice(0, 400)
+      ? parsed.attemptLog.filter(function (x) {
+          return x && typeof x === 'object' && !Array.isArray(x) && typeof x.mode === 'string' && validLogModes.includes(x.mode);
+        }).slice(0, 400).map(function (x) {
+          return {
+            attemptId: cleanStr(x.attemptId, 80),
+            ts: cleanStr(x.ts, 40),
+            runId: cleanStr(x.runId, 64),
+            floor: Math.round(clampNum(x.floor, 0, 99, 0)),
+            playMode: x.playMode === 'focus' ? 'focus' : 'roguelike',
+            mode: x.mode,
+            skill: x.skill === 'listening' ? 'listening' : 'reading',
+            itemId: cleanStr(x.itemId, 80),
+            sourceTag: cleanStr(x.sourceTag, 80),
+            correct: Boolean(x.correct),
+            timeMs: Math.round(clampNum(x.timeMs, 0, 600000, 0)),
+            targetSec: Math.round(clampNum(x.targetSec, 5, 300, getTargetSec(x.mode))),
+            overtime: Boolean(x.overtime),
+            overtimeShield: Math.round(clampNum(x.overtimeShield, 0, 200, 0)),
+            usedHint: Boolean(x.usedHint),
+            errorTag: (typeof x.errorTag === 'string' && getErrorTagById(x.errorTag)) ? x.errorTag : '',
+            userAnswer: cleanStr(x.userAnswer, 80),
+            correctAnswer: cleanStr(x.correctAnswer, 80),
+            playerEloBefore: Math.round(clampNum(x.playerEloBefore, 400, 2600, 1200)),
+            playerEloAfter: Math.round(clampNum(x.playerEloAfter, 400, 2600, 1200)),
+            subEloBefore: Math.round(clampNum(x.subEloBefore, 400, 2600, 1200)),
+            subEloAfter: Math.round(clampNum(x.subEloAfter, 400, 2600, 1200)),
+            itemEloBefore: Math.round(clampNum(x.itemEloBefore, 400, 2600, 1200)),
+            itemEloAfter: Math.round(clampNum(x.itemEloAfter, 400, 2600, 1200))
+          };
+        })
       : [];
     if (Array.isArray(parsed.pendingErrorTags)) {
       const seenPending = new Set();
@@ -412,15 +443,15 @@
         if (seenPending.has(x.attemptId)) return false;
         seenPending.add(x.attemptId);
         return true;
-      }).slice(0, 50).map(function (x) {
+      }).slice(0, 100).map(function (x) {
         return {
-          attemptId: String(x.attemptId).slice(0, 80),
-          mode: String(x.mode || 'listening_dictation').slice(0, 32),
-          itemId: String(x.itemId || '').slice(0, 80),
-          label: String(x.label || x.itemId || '未标注错题').slice(0, 80),
-          userAnswer: String(x.userAnswer || '').slice(0, 80),
-          correctAnswer: String(x.correctAnswer || '').slice(0, 80),
-          ts: String(x.ts || '')
+          attemptId: cleanStr(String(x.attemptId), 80),
+          mode: cleanStr(String(x.mode || 'listening_dictation'), 32),
+          itemId: cleanStr(String(x.itemId || ''), 80),
+          label: cleanStr(String(x.label || x.itemId || '未标注错题'), 80),
+          userAnswer: cleanStr(String(x.userAnswer || ''), 80),
+          correctAnswer: cleanStr(String(x.correctAnswer || ''), 80),
+          ts: cleanStr(String(x.ts || ''), 40)
         };
       });
     }
@@ -1045,7 +1076,10 @@
         correctAnswer: String(info.correctAnswer || '').slice(0, 80),
         ts: logEntry.ts
       });
-      if (meta.pendingErrorTags.length > 50) meta.pendingErrorTags.length = 50;
+      if (meta.pendingErrorTags.length > 100) {
+        meta.pendingErrorTags.length = 100;
+        notifyStorageError('待补标错因队列已达 100 条上限，请尽快在首页完成标注以免最早错因遗失。');
+      }
     }
 
     saveMeta(meta);
@@ -1092,8 +1126,28 @@
       correctAnswer: String(entry.correctAnswer || '').slice(0, 80),
       ts: entry.ts || new Date().toISOString()
     });
-    if (meta.pendingErrorTags.length > 50) meta.pendingErrorTags.length = 50;
+    if (meta.pendingErrorTags.length > 100) {
+      meta.pendingErrorTags.length = 100;
+      notifyStorageError('待补标错因队列已达 100 条上限，请尽快完成标注。');
+    }
     return saveMeta(meta).ok;
+  }
+
+  function removePendingErrorTag(attemptId) {
+    if (!attemptId) return false;
+    const meta = loadMeta();
+    const idx = (meta.pendingErrorTags || []).findIndex(function (p) { return p.attemptId === attemptId; });
+    if (idx < 0) return false;
+    meta.pendingErrorTags.splice(idx, 1);
+    return saveMeta(meta).ok;
+  }
+
+  function isItemMastered(itemKey) {
+    if (!itemKey) return false;
+    const meta = loadMeta();
+    const rec = meta.itemRatings && meta.itemRatings[itemKey];
+    if (!rec) return false;
+    return (rec.attempts || 0) >= 3 && (rec.correct || 0) === (rec.attempts || 0);
   }
 
   function getPendingErrorTags() {
@@ -1944,23 +1998,15 @@
 
     const curHits = Math.round(clampNum(meta.nemesisPool[idx].hitsRemaining, 1, 5, 3));
     const nemSnap = meta.nemesisPool[idx];
-    meta.nemesisPool[idx].hitsRemaining = curHits - 1;
-    let sealed = false;
-    let remaining = Math.max(0, meta.nemesisPool[idx].hitsRemaining);
-    if (meta.nemesisPool[idx].hitsRemaining <= 0) {
-      meta.nemesisPool.splice(idx, 1);
-      meta.sealedCount = (meta.sealedCount || 0) + 1;
-      sealed = true;
-    } else {
-      // Expanding spaced interval: 2 rooms after 1st win, 3 rooms after 2nd win
-      const gap = remaining === 2 ? 2 : 3;
-      meta.nemesisPool[idx].dueAfterSeq = (meta.reviewSeq || 0) + gap;
-      meta.nemesisPool[idx].lastWonAt = formatLocalDateKey(new Date());
-    }
-    saveMeta(meta);
+    const rOpts = reviewOpts || {};
+    const todayStr = (typeof rOpts.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rOpts.date))
+      ? rOpts.date
+      : formatLocalDateKey(new Date());
+
+    // Single Source of Truth: advance SRS FIRST; if SRS rejects duplicate same-day / early review,
+    // do NOT decrement hitsRemaining (prevents sealing a nemesis 3x on the same day without spaced intervals!)
     let srsRes = null;
     if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
-      const rOpts = reviewOpts || {};
       const targetSec = getTargetSec(nemSnap.mode);
       const tMs = Number(rOpts.timeMs) || 0;
       const isFastClean = Boolean(!rOpts.usedHint && !rOpts.overtime && tMs > 0 && tMs <= targetSec * 700);
@@ -1976,9 +2022,34 @@
         overtime: Boolean(rOpts.overtime),
         timeMs: tMs,
         targetSec: targetSec,
-        fastClean: isFastClean
+        fastClean: isFastClean,
+        date: todayStr
       });
+      if (srsRes && (srsRes.earlyReviewSkipped || (srsRes.sameDayIdempotent && !srsRes.sameDayRelearnCleared))) {
+        return {
+          wasNemesis: true,
+          sealed: false,
+          sameDayBlocked: true,
+          remaining: curHits,
+          srsNextDays: srsRes.nextIntervalDays || null
+        };
+      }
     }
+
+    meta.nemesisPool[idx].hitsRemaining = curHits - 1;
+    let sealed = false;
+    let remaining = Math.max(0, meta.nemesisPool[idx].hitsRemaining);
+    if (meta.nemesisPool[idx].hitsRemaining <= 0) {
+      meta.nemesisPool.splice(idx, 1);
+      meta.sealedCount = (meta.sealedCount || 0) + 1;
+      sealed = true;
+    } else {
+      // Expanding spaced interval: 2 rooms after 1st win, 3 rooms after 2nd win
+      const gap = remaining === 2 ? 2 : 3;
+      meta.nemesisPool[idx].dueAfterSeq = (meta.reviewSeq || 0) + gap;
+      meta.nemesisPool[idx].lastWonAt = todayStr;
+    }
+    saveMeta(meta);
     return { wasNemesis: true, sealed: sealed, remaining: remaining, srsNextDays: srsRes ? srsRes.nextIntervalDays : null };
   }
 
@@ -1989,6 +2060,10 @@
     const todayStr = (typeof dateOverride === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateOverride))
       ? dateOverride
       : formatLocalDateKey(new Date());
+    // Ensure legacy nemesisPool items without SRS cards are synced into SpireSRS first (no card-less bypass!)
+    if (meta.nemesisPool.length && global.SpireSRS && typeof global.SpireSRS.syncFromLegacyBanks === 'function') {
+      global.SpireSRS.syncFromLegacyBanks(todayStr);
+    }
     const results = [];
     for (let i = 0; i < meta.nemesisPool.length; i++) {
       const m = meta.nemesisPool[i];
@@ -2000,11 +2075,10 @@
       let urgency = 0;
       if (global.SpireSRS && typeof global.SpireSRS.getCard === 'function') {
         const srsCard = global.SpireSRS.getCard(m.key, todayStr);
-        if (srsCard) {
-          const isDueBySrs = (srsCard.dueDate <= todayStr) || Boolean(srsCard.sameDayRelearn && srsCard.lastReviewDate === todayStr);
-          if (!isDueBySrs) continue;
-          urgency = (srsCard.sameDayRelearn ? 30 : 0) + (srsCard.trapBoost ? 20 : 0) + Math.min(30, (srsCard.lapses || 0) * 8);
-        }
+        if (!srsCard) continue;
+        const isDueBySrs = (srsCard.dueDate <= todayStr) || Boolean(srsCard.sameDayRelearn && srsCard.lastReviewDate === todayStr);
+        if (!isDueBySrs) continue;
+        urgency = (srsCard.sameDayRelearn ? 30 : 0) + (srsCard.trapBoost ? 20 : 0) + Math.min(30, (srsCard.lapses || 0) * 8);
       }
 
       const resolved = resolveNemesisItem(m);
@@ -2209,7 +2283,9 @@
     getErrorTagsForMode: getErrorTagsForMode,
     getErrorTagById: getErrorTagById,
     addPendingErrorTag: addPendingErrorTag,
+    removePendingErrorTag: removePendingErrorTag,
     getPendingErrorTags: getPendingErrorTags,
+    isItemMastered: isItemMastered,
     tagAttemptError: tagAttemptError,
     rawScoreToIeltsBand: rawScoreToIeltsBand,
     recordMockCalibration: recordMockCalibration,

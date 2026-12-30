@@ -65,6 +65,7 @@
       lastElapsedMs: 0,
       usedHintThisRound: false,
       usedAiReroll: false,
+      usedAiInNode: false,
       revealedTranscriptThisRound: false,
       intent: null,
       turnResolved: false,
@@ -139,6 +140,7 @@
       lastElapsedMs: 0,
       usedHintThisRound: false,
       usedAiReroll: false,
+      usedAiInNode: false,
       revealedTranscriptThisRound: false,
       intent: null,
       turnResolved: false,
@@ -239,6 +241,7 @@
       lastElapsedMs: 0,
       usedHintThisRound: false,
       usedAiReroll: false,
+      usedAiInNode: false,
       revealedTranscriptThisRound: false,
       intent: Engine.computeEnemyIntent(enemy, 0),
       turnResolved: false,
@@ -586,14 +589,18 @@
     }
 
     const antiFarmKey = opts.itemKey || (c.mode + ':' + (opts.itemId || (c.item && c.item.id) || ''));
-    const alreadyMastered = Boolean(!opts.singleHitOnly && global.SpireSRS && global.SpireSRS.isCardMastered && global.SpireSRS.isCardMastered(antiFarmKey));
+    const alreadyMastered = Boolean(!opts.singleHitOnly && (
+      (global.SpireSRS && global.SpireSRS.isCardMastered && global.SpireSRS.isCardMastered(antiFarmKey)) ||
+      (Engine.isItemMastered && Engine.isItemMastered(antiFarmKey))
+    ));
+    if (c.usedAiReroll || (c.item && c.item.isAiGenerated)) c.usedAiInNode = true;
     const shouldCommitKey = opts.commitReward !== undefined ? Boolean(opts.commitReward) : !opts.singleHitOnly;
     const antiFarm = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
       ? global.SpireDiscipline.evaluateReward({
           itemKey: antiFarmKey,
           correct: true,
           alreadyMastered: alreadyMastered,
-          usedHint: Boolean(c.usedHintThisRound || c.dictationHintRevealed),
+          usedHint: Boolean(opts.usedHint || c.usedHintThisRound || c.dictationHintRevealed),
           usedSlow: Boolean(c.usedSlowThisTurn),
           revealedTranscript: Boolean(c.mode === 'listening_distractor' && (c.revealedTranscriptThisRound || !c.blindMode)),
           usedAiReroll: Boolean(c.usedAiReroll),
@@ -761,7 +768,8 @@
     run.runStats.roomsCleared += 1;
     const nodeSave = (c.node && Engine.completeNode) ? Engine.completeNode(run, c.node) : { ok: true };
 
-    const clearXp = (nodeSave && nodeSave.ok) ? (c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26)) : 0;
+    // Stage clear XP strictly obeys AI reroll anti-farm policy (AI-rerolled nodes grant 0 clear XP)
+    const clearXp = (nodeSave && nodeSave.ok && !c.usedAiInNode) ? (c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26)) : 0;
     const cultRes = clearXp > 0 ? UI.awardCultivation(clearXp, false) : { brokeThrough: false, realm: Engine.getRealmInfo(Engine.loadMeta().cultivationXp).realm };
 
     if (c.enemy.isBoss) { finishRun(true); return; }
@@ -1595,6 +1603,18 @@
         const pair = s.pairs[l];
         const hit = applyEnemyCounter(0.55);
         Engine.recordMistake({ mode: 'reading_synonym', itemId: c.item.id, parentId: c.item.id, itemSnapshot: c.item.isAiGenerated ? c.item : null, label: c.item.topic, trap: '同义替换错配', correctAnswer: pair.stem + ' ↔ ' + pair.match, userAnswer: pair.stem + ' ≠ ' + s.pairs[r].match, paraphrase: { stem: pair.stem, match: pair.match } });
+        // Persist a pending error-cause entry immediately so leaving mid-synonym still requires mandatory attribution!
+        if (!s.pendingTempId && Engine.addPendingErrorTag) {
+          s.pendingTempId = 'syn_mid_' + c.item.id + '_' + Date.now().toString(36);
+          Engine.addPendingErrorTag({
+            attemptId: s.pendingTempId,
+            mode: 'reading_synonym',
+            itemId: c.item.id,
+            label: '同义替换：' + c.item.topic,
+            userAnswer: pair.stem + ' ≠ ' + s.pairs[r].match,
+            correctAnswer: pair.stem + ' ↔ ' + pair.match
+          });
+        }
         UI.showToast(c.isQuickPractice ? '配对有误，请重试' : ('配对有误，损气血 ' + hit.hpLoss));
         if (!c.isQuickPractice && state.run.hp <= 0) { finishRun(false); return; }
       }
@@ -1610,22 +1630,30 @@
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const allMatched = Boolean(s && s.matchedIds.length >= s.pairs.length);
     const hasMistakes = Boolean(s && (s.mistakes || 0) > 0);
-    const cleanSweep = Boolean(allMatched && !hasMistakes);
+    const usedHint = Boolean(c.usedHintThisRound || (s && s.usedHint));
+    // Hinted sweep is NEVER cleanSweep (cannot seal nemesis or earn crit)!
+    const cleanSweep = Boolean(allMatched && !hasMistakes && !usedHint);
     let eloRes = null;
     if (allMatched || hasMistakes) {
       eloRes = Engine.recordAttempt(state.run, {
         mode: 'reading_synonym', skill: 'reading', itemKey: c.item.id, band: c.item.band,
         sourceTag: c.item.sourceTag || c.item.topic, correct: cleanSweep, timeMs: timeMs,
         overtimeShield: c.overtimeShieldTotal || 0,
-        usedHint: Boolean(c.usedHintThisRound || (s && s.usedHint)),
-        userAnswer: cleanSweep ? '全对无误' : (allMatched ? ('失误 ' + s.mistakes + ' 次') : ('提前击杀·失误 ' + s.mistakes + ' 次')),
+        usedHint: usedHint,
+        userAnswer: cleanSweep ? '全对无误' : (allMatched ? ('失误 ' + s.mistakes + ' 次' + (usedHint ? '·含提示' : '')) : ('提前击杀·失误 ' + s.mistakes + ' 次')),
         correctAnswer: c.item.topic
       });
+      // Replace mid-session temporary pending tag with the real attemptId recorded by recordAttempt
+      if (s && s.pendingTempId && Engine.removePendingErrorTag) {
+        Engine.removePendingErrorTag(s.pendingTempId);
+        s.pendingTempId = '';
+      }
     }
     const nemId = cleanSweep ? c.item.id : null;
     const setItemKey = 'reading_synonym:' + c.item.id;
+    // Discount XP when either hint was used OR synonym mismatches occurred!
     const res = (c.isQuickPractice || c.enemy.hp > 0)
-      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId, itemKey: setItemKey })
+      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId, itemKey: setItemKey, usedHint: Boolean(usedHint || hasMistakes) })
       : (nemId ? (function () {
           const nem = Engine.progressNemesis(c.mode, nemId, { timeMs: timeMs });
           if (nem.wasNemesis) UI.showToast(nem.sealed ? '旧错题连续答对 3 次，已移出错题本！' : ('旧错题复习成功！还差 ' + nem.remaining + ' 次'));

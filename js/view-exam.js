@@ -58,12 +58,11 @@
     if (q.wordLimit) clean.wordLimit = String(q.wordLimit).slice(0, 40);
     if (q.sentenceBefore != null) clean.sentenceBefore = String(q.sentenceBefore);
     if (q.sentenceAfter != null) clean.sentenceAfter = String(q.sentenceAfter);
-    if (q.spoken != null) clean.spoken = String(q.spoken);
+    // Strip spoken & lines listening transcripts from persisted checkpoint so localStorage never leaks listening answers!
     if (q.audioId) clean.audioId = String(q.audioId);
     if (typeof q.startSec === 'number') clean.startSec = q.startSec;
     if (typeof q.endSec === 'number') clean.endSec = q.endSec;
     if (q.question != null) clean.question = String(q.question);
-    if (Array.isArray(q.lines)) clean.lines = q.lines.map(function (l) { return { speaker: String(l.speaker || ''), text: String(l.text || '') }; });
     if (Array.isArray(q.options)) clean.options = q.options.map(function (o) { return String(o || ''); });
     if (q.target != null) clean.target = String(q.target);
     if (Array.isArray(q.pins)) clean.pins = q.pins;
@@ -107,7 +106,9 @@
     const maxIdx = (kind === 'mock' && section === 'listening') ? Math.max(0, listeningCount - 1) : (cleanQs.length - 1);
     const curIdxRaw = Number(raw.currentIndex);
     const currentIndex = Number.isInteger(curIdxRaw) ? Math.max(minIdx, Math.min(maxIdx, curIdxRaw)) : minIdx;
-    const startedAt = Number.isFinite(Number(raw.startedAt)) && Number(raw.startedAt) > 0 ? Math.round(Number(raw.startedAt)) : Date.now();
+    const nowMs = Date.now();
+    let startedAt = Number.isFinite(Number(raw.startedAt)) && Number(raw.startedAt) > 0 ? Math.round(Number(raw.startedAt)) : nowMs;
+    if (startedAt > nowMs + 60000) startedAt = nowMs;
     const readingDurationSec = Math.max(60, Math.min(7200, Math.round(Number(raw.readingDurationSec) || (kind === 'timed_reading' ? 20 * 60 : (raw.examType === 'half' ? 20 * 60 : 40 * 60)))));
     const listeningDurationSec = Math.max(60, Math.min(7200, Math.round(Number(raw.listeningDurationSec) || (raw.examType === 'half' ? 12 * 60 : 25 * 60))));
     let deadlineAt = Number(raw.deadlineAt);
@@ -115,8 +116,15 @@
       const legacySec = (kind === 'mock' && section === 'listening')
         ? Math.max(0, Math.min(7200, Math.round(Number(raw.listeningSecLeft) || listeningDurationSec)))
         : Math.max(0, Math.min(7200, Math.round(Number(raw.readingSecLeft) || readingDurationSec)));
-      deadlineAt = Date.now() + legacySec * 1000;
+      deadlineAt = nowMs + legacySec * 1000;
     }
+    // Cap deadlineAt upper bound so tampering localStorage cannot extend exam time!
+    const maxDeadlineAt = kind === 'timed_reading'
+      ? (startedAt + readingDurationSec * 1000)
+      : (section === 'listening'
+          ? (startedAt + listeningDurationSec * 1000)
+          : (startedAt + (listeningDurationSec + readingDurationSec) * 1000));
+    if (deadlineAt > maxDeadlineAt) deadlineAt = maxDeadlineAt;
 
     const cleanAns = {};
     if (raw.answers && typeof raw.answers === 'object' && !Array.isArray(raw.answers)) {
@@ -189,7 +197,8 @@
           if (rec && typeof rec === 'object') {
             abandoned[dk] = {
               full: Boolean(rec.full),
-              half: Boolean(rec.half)
+              half: Boolean(rec.half),
+              any: Boolean(rec.any || rec.full || rec.half)
             };
           }
         });
@@ -244,13 +253,15 @@
     const st = loadExamStoreRaw();
     const rec = st.abandonedMockByDate && st.abandonedMockByDate[dk];
     if (!rec) return false;
-    return examType === 'half' ? Boolean(rec.half) : Boolean(rec.full);
+    // Cross-spec abandon lock: abandoning either half or full blocks BOTH specs until tomorrow!
+    return Boolean(rec.any || rec.full || rec.half);
   }
 
   function recordMockAbandon(examType, dateOverride) {
     const dk = dateOverride || todayLocalDate();
     const st = loadExamStoreRaw();
-    if (!st.abandonedMockByDate[dk]) st.abandonedMockByDate[dk] = { full: false, half: false };
+    if (!st.abandonedMockByDate[dk]) st.abandonedMockByDate[dk] = { full: false, half: false, any: false };
+    st.abandonedMockByDate[dk].any = true;
     if (examType === 'half') st.abandonedMockByDate[dk].half = true;
     else st.abandonedMockByDate[dk].full = true;
     st.activeMock = null;
@@ -262,6 +273,7 @@
     if (!base) return q;
     if (q.mode === 'listening_dictation') {
       return Object.assign({}, q, {
+        spoken: base.spoken || q.spoken || '',
         answers: Array.isArray(base.answers) ? base.answers.slice() : [base.displayAnswer],
         displayAnswer: base.displayAnswer || '',
         paraphrase: base.paraphrase || null,
@@ -283,6 +295,7 @@
     if (q.mode === 'listening_map') {
       const ms = (base.missions || [])[q.subIndex] || (base.missions || [])[0] || {};
       return Object.assign({}, q, {
+        spoken: ms.spoken || q.spoken || '',
         correctPin: ms.correctPin,
         displayAnswer: '坐标 ' + (ms.correctPin || ''),
         explanation: ms.explanation || '',
@@ -571,6 +584,7 @@
   /* ==================== Launchers: Mock Exam & 20-Min Timed Reading ==================== */
   function openMockExam(replaceHistory, opts) {
     const o = opts || {};
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('mock')) { UI.renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -616,6 +630,7 @@
 
   function openTimedReading(replaceHistory, opts) {
     const o = opts || {};
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('timed_reading')) { UI.renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -688,7 +703,7 @@
     const isHalf = examType === 'half';
     const cleanType = isHalf ? 'half' : 'full';
     if (isMockAbandonedToday(cleanType)) {
-      UI.showToast('今日已放弃过「' + (isHalf ? '半程速测' : '标准整套') + '」模考，为防刷题探卷，同规格模考将于明日重新开放！');
+      UI.showToast('今日已放弃过模考，为防刷题探卷，今日全部规格模考已锁定，将于明日重新开放！');
       return { ok: false, blockedByAbandon: true };
     }
     const lCount = isHalf ? 10 : 20;
@@ -769,48 +784,60 @@
     activeExam.qEnteredAt = Date.now();
   }
 
-  function startExamTicker() {
-    stopExamTimer();
-    examTimerId = setInterval(function () {
-      if (!activeExam || (state.view !== 'mock' && state.view !== 'timed_reading')) {
-        stopExamTimer();
-        return;
+  function tickExamOnce(nowMsOverride) {
+    if (!activeExam) { stopExamTimer(); return { active: false }; }
+    if (!nowMsOverride && state.view !== 'mock' && state.view !== 'timed_reading') {
+      stopExamTimer();
+      return { active: false };
+    }
+    const now = Number(nowMsOverride) > 0 ? Number(nowMsOverride) : Date.now();
+    activeExam.totalElapsedSec = Math.max(activeExam.totalElapsedSec + 1, Math.floor((now - (activeExam.startedAt || now)) / 1000));
+    const rem = getRemainingSec(activeExam, now);
+    if (activeExam.kind === 'mock' && activeExam.section === 'listening') {
+      activeExam.listeningSecLeft = rem;
+      if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
+      if (rem <= 0) {
+        // Deduct listening sleep/background overflow from Reading section deadline!
+        const overflowMs = Math.max(0, now - (activeExam.deadlineAt || now));
+        transitionMockToReading(true, overflowMs, now);
+        return { active: Boolean(activeExam), transitioned: true, overflowMs: overflowMs };
       }
-      const now = Date.now();
-      activeExam.totalElapsedSec = Math.max(activeExam.totalElapsedSec + 1, Math.floor((now - (activeExam.startedAt || now)) / 1000));
-      const rem = getRemainingSec(activeExam, now);
-      if (activeExam.kind === 'mock' && activeExam.section === 'listening') {
-        activeExam.listeningSecLeft = rem;
-        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
-        if (rem <= 0) {
-          transitionMockToReading(true);
-          return;
-        }
-      } else {
-        activeExam.readingSecLeft = rem;
-        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
-        if (rem <= 0) {
-          submitActiveExam(true);
-          return;
-        }
+    } else {
+      activeExam.readingSecLeft = rem;
+      if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
+      if (rem <= 0) {
+        submitActiveExam(true);
+        return { active: false, submitted: true };
       }
-      if (activeExam.totalElapsedSec % 10 === 0) saveExamCheckpoint(activeExam);
-    }, 1000);
+    }
+    if (activeExam.totalElapsedSec % 10 === 0) saveExamCheckpoint(activeExam);
+    return { active: true, remainingSec: rem };
   }
 
-  function transitionMockToReading(autoByTimer) {
+  function startExamTicker() {
+    stopExamTimer();
+    examTimerId = setInterval(function () { tickExamOnce(); }, 1000);
+  }
+
+  function transitionMockToReading(autoByTimer, overflowMs, nowMsOverride) {
     if (!activeExam || activeExam.kind !== 'mock') return;
     flushCurrentQuestionTime();
     Sound.stopSpeech();
-    const now = Date.now();
+    const now = Number(nowMsOverride) > 0 ? Number(nowMsOverride) : Date.now();
     const rDur = activeExam.readingDurationSec || (activeExam.examType === 'half' ? 20 * 60 : 40 * 60);
+    const over = Math.max(0, Number(overflowMs) || 0);
     activeExam.section = 'reading';
     activeExam.currentIndex = activeExam.listeningCount;
-    activeExam.deadlineAt = now + rDur * 1000;
-    activeExam.readingSecLeft = rDur;
+    activeExam.deadlineAt = now + rDur * 1000 - over;
+    const remR = getRemainingSec(activeExam, now);
+    activeExam.readingSecLeft = remR;
     activeExam.qEnteredAt = now;
+    if (remR <= 0) {
+      submitActiveExam(true);
+      return;
+    }
     saveExamCheckpoint(activeExam);
-    UI.showToast(autoByTimer ? '听力时间到！自动切入阅读限时考场' : '听力已交卷，进入阅读限时考场');
+    UI.showToast(autoByTimer ? (over > 5000 ? '听力时间已过，已自动切入阅读限时考场并扣减超时！' : '听力时间到！自动切入阅读限时考场') : '听力已交卷，进入阅读限时考场');
     renderActiveExamStage();
   }
 
@@ -979,13 +1006,15 @@
       btn.textContent = '▶ 播放考场音频（已听 ' + activeExam.playCount[q.uid] + '/2 次）';
       if (activeExam.playCount[q.uid] >= 2) btn.disabled = true;
     }
-    const useClip = Boolean(q.audioId && typeof q.startSec === 'number' && typeof q.endSec === 'number' && Sound.hasAudioClip(q.audioId));
+    // Hydrate audio spoken/lines from authoritative SpireData at playback time (transcripts are stripped from localStorage!)
+    const fullQ = resolveOfficialAnswerKey(q);
+    const useClip = Boolean(fullQ.audioId && typeof fullQ.startSec === 'number' && typeof fullQ.endSec === 'number' && Sound.hasAudioClip(fullQ.audioId));
     if (useClip) {
-      Sound.speakClip(q.audioId, q.startSec, q.endSec, { rate: 1.0, lines: q.lines || null });
-    } else if (q.mode === 'listening_distractor' && Array.isArray(q.lines) && q.lines.length) {
-      Sound.speakDialogue(q.lines, { rate: 1.0 });
-    } else if (q.spoken) {
-      Sound.speakText(q.spoken, { rate: 1.0 });
+      Sound.speakClip(fullQ.audioId, fullQ.startSec, fullQ.endSec, { rate: 1.0, lines: fullQ.lines || null });
+    } else if (fullQ.mode === 'listening_distractor' && Array.isArray(fullQ.lines) && fullQ.lines.length) {
+      Sound.speakDialogue(fullQ.lines, { rate: 1.0 });
+    } else if (fullQ.spoken) {
+      Sound.speakText(fullQ.spoken, { rate: 1.0 });
     }
   }
 
@@ -1059,7 +1088,7 @@
     });
     if ($('examAbortBtn')) $('examAbortBtn').addEventListener('click', function () {
       const warnText = activeExam && activeExam.kind === 'mock'
-        ? '确定放弃本场模考？放弃后本规格模考今日将不可再重开（明日零点解锁），当前未交卷进度将被清除。'
+        ? '确定放弃本场模考？放弃后今日全部规格模考均将锁定至明日零点，当前未交卷进度将被清除。'
         : '确定放弃本场限时测验？当前未交卷进度将被清除。';
       if (window.confirm(warnText)) {
         const curKind = activeExam ? activeExam.kind : null;
@@ -1120,7 +1149,8 @@
     const missedItems = [];
     let lCorrect = 0, lTotal = 0, rCorrect = 0, rTotal = 0;
     let answeredCount = 0;
-    const todayStr = exam.date || todayLocalDate();
+    // Always use actual submission local date (NEVER stale exam.date!) so cross-midnight submission never overwrites today's plan!
+    const submitDate = todayLocalDate();
 
     exam.questions.forEach(function (strippedQ) {
       // Re-hydrate official answer key from authoritative SpireData at grading time (never trusted from localStorage!)
@@ -1149,11 +1179,11 @@
       }
       if (ev.ok) {
         // Advance SRS & Nemesis when a previously missed card is answered right under strict exam conditions!
-        if (global.SpireSRS && typeof global.SpireSRS.getCard === 'function' && global.SpireSRS.getCard(q.mode + ':' + q.itemId, todayStr)) {
+        if (global.SpireSRS && typeof global.SpireSRS.getCard === 'function' && global.SpireSRS.getCard(q.mode + ':' + q.itemId, submitDate)) {
           const targetSec = Engine.getTargetSec(q.mode);
           global.SpireSRS.recordReview(q.mode + ':' + q.itemId, {
             kind: 'mistake', mode: q.mode, itemId: q.itemId, parentId: q.parentId, subIndex: q.subIndex,
-            correct: true, timeMs: timeMs, targetSec: targetSec, fastClean: timeMs <= targetSec * 700, date: todayStr
+            correct: true, timeMs: timeMs, targetSec: targetSec, fastClean: timeMs <= targetSec * 700, date: submitDate
           });
         }
       } else {
@@ -1185,17 +1215,18 @@
     let checkinRes = null;
     let readingWritebackRes = null;
     if (exam.kind === 'mock') {
-      if (meetsAnswerThreshold) {
+      const mockAccOk = ((lCorrect + rCorrect) / totalQuestions) >= 0.25;
+      if (meetsAnswerThreshold && mockAccOk) {
         calRes = Engine.recordMockCalibration({
           examType: exam.examType,
-          date: todayStr,
+          date: submitDate,
           listeningCorrect: lCorrect, listeningTotal: Math.max(1, lTotal),
           readingCorrect: rCorrect, readingTotal: Math.max(1, rTotal),
           durationSec: exam.totalElapsedSec
         });
         if (global.SpireDiscipline && global.SpireDiscipline.completeMockCheckin) {
           checkinRes = global.SpireDiscipline.completeMockCheckin({
-            date: todayStr,
+            date: submitDate,
             total: totalQuestions,
             answered: answeredCount,
             correct: lCorrect + rCorrect,
@@ -1203,31 +1234,36 @@
           });
           if (checkinRes && checkinRes.ok && checkinRes.bonusXp > 0) UI.awardCultivation(checkinRes.bonusXp, false);
         }
-        // Same-day idempotency on mock base XP
+        // Unified same-day idempotency key across half & full mock so user cannot stack both base XPs on the same day!
         const baseRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
-          ? global.SpireDiscipline.evaluateReward({ itemKey: 'mock_base:' + exam.examType + ':' + todayStr, date: todayStr, commit: true })
+          ? global.SpireDiscipline.evaluateReward({ itemKey: 'mock_base:' + submitDate, date: submitDate, commit: true })
           : { factor: 1 };
         const baseXp = Math.round((exam.examType === 'full' ? 50 : 30) * baseRf.factor);
         if (baseXp > 0) UI.awardCultivation(baseXp, false);
       }
     } else {
       Engine.recordTimedReadingSession({
-        date: todayStr,
+        date: submitDate,
         title: '阅读整篇限时 20 分钟',
         correct: rCorrect, total: Math.max(1, rTotal),
         elapsedSec: exam.totalElapsedSec,
         weakestMode: weakestReadingMode,
         modeBreakdown: modeStats
       });
-      const trRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
-        ? global.SpireDiscipline.evaluateReward({ itemKey: 'timed_reading:' + todayStr, date: todayStr, commit: true })
-        : { factor: 1 };
-      const trXp = meetsAnswerThreshold ? Math.round(Math.max(10, rCorrect * 4) * trRf.factor) : 0;
-      if (trXp > 0) UI.awardCultivation(trXp, false);
-      // Write back directly to today's Daily Reading segment so user never has to redo 8 reading questions!
-      if (meetsAnswerThreshold && global.SpireDiscipline && global.SpireDiscipline.completeReadingPassageProgress) {
+      // Only consume today's timed_reading reward slot when BOTH >=80% answered AND >=40% accuracy!
+      const readingPassed = meetsAnswerThreshold && (rCorrect / Math.max(1, rTotal)) >= 0.4;
+      let trXp = 0;
+      if (readingPassed) {
+        const trRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+          ? global.SpireDiscipline.evaluateReward({ itemKey: 'timed_reading:' + submitDate, date: submitDate, commit: true })
+          : { factor: 1 };
+        trXp = Math.round(Math.max(10, rCorrect * 4) * trRf.factor);
+        if (trXp > 0) UI.awardCultivation(trXp, false);
+      }
+      // Write back directly to today's Daily Reading segment (or min10) when thresholds & segment order are satisfied!
+      if (readingPassed && global.SpireDiscipline && global.SpireDiscipline.completeReadingPassageProgress) {
         readingWritebackRes = global.SpireDiscipline.completeReadingPassageProgress({
-          date: todayStr,
+          date: submitDate,
           total: totalQuestions,
           answered: answeredCount,
           correct: rCorrect,
@@ -1311,7 +1347,7 @@
         '</div>' +
         (r.meetsAnswerThreshold && r.calibration
           ? '<div class="daily-encourage-note">已用本次模考真实成绩自动校准七维 Elo → Band 映射（累计校准 ' + r.calibration.calibration.sampleCount + ' 次），可点下方进入诊断页查看校准后的 Elo 与预估 Band。</div>'
-          : '<div class="daily-encourage-note">本场有效作答率 ' + ansRatePct + '%（低于 80% 打卡与校准门槛），未计入模考打卡与 Elo 校准；请先复盘错题，下次完整作答后再来校准真实水平！</div>')
+          : '<div class="daily-encourage-note">' + (!r.meetsAnswerThreshold ? ('本场有效作答率 ' + ansRatePct + '%（低于 80% 打卡与校准门槛），未计入模考打卡与 Elo 校准；请先复盘错题，下次完整作答后再来校准真实水平！') : '本场模考有效正确率低于 25%，暂未计入打卡与校准，请先认真复盘错题再战！') + '</div>')
       : '<div class="summary-stats">' +
           '<div><div class="sum-stat-label">整篇阅读正确率</div><div class="sum-stat-val">' + Math.round((r.rCorrect / Math.max(1, r.rTotal)) * 100) + '% (' + r.rCorrect + '/' + r.rTotal + ')</div></div>' +
           '<div><div class="sum-stat-label">总耗时 / 20:00 限时</div><div class="sum-stat-val">' + formatMmSs(r.elapsedSec) + ' / 20:00</div></div>' +
@@ -1319,7 +1355,7 @@
         '</div>' +
         (r.readingWritebackRes && r.readingWritebackRes.readingCompleted
           ? '<div class="daily-encourage-note">✓ 已自动同步完成「今日修行」阅读任务段，无需重复刷阅读题！明日任务流也将优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。</div>'
-          : '<div class="daily-encourage-note">' + (r.meetsAnswerThreshold ? ('系统已记录各阅读题型正确率与耗时，明日任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。') : ('本场有效作答率 ' + ansRatePct + '%（低于 80% 门槛），未回写今日阅读段进度。')) + '</div>');
+          : '<div class="daily-encourage-note">' + (r.readingWritebackRes && r.readingWritebackRes.error ? Engine.escapeHtml(r.readingWritebackRes.error) : (r.meetsAnswerThreshold ? ((r.rCorrect / Math.max(1, r.rTotal)) < 0.4 ? '本场整篇阅读正确率低于 40%，暂未回写今日阅读段；成绩已记入诊断，先复盘错题再战！' : ('系统已记录各阅读题型正确率与耗时，明日任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。')) : ('本场有效作答率 ' + ansRatePct + '%（低于 80% 门槛），未回写今日阅读段进度。'))) + '</div>');
 
     const continueDailyBtnHtml = (!isMock && r.readingWritebackRes && r.readingWritebackRes.readingCompleted && UI.openDailyFlow)
       ? '<button type="button" class="primary-btn" id="examContinueDailyBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>继续今日下一段修行 →</button>'
@@ -1515,6 +1551,7 @@
     openTimedReading: openTimedReading,
     startNewMockExam: startNewMockExam,
     startNewTimedReading: startNewTimedReading,
+    tickExamOnce: tickExamOnce,
     submitActiveExam: submitActiveExam,
     loadExamCheckpoint: loadExamCheckpoint,
     getRemainingSec: getRemainingSec,

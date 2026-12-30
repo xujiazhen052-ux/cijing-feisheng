@@ -34,20 +34,26 @@
   };
 
   /* ==================== Unified Back-Bar, Breadcrumbs & History Stack ==================== */
-  function hasRealHistory() {
-    return Boolean(global.history && typeof global.history.pushState === 'function' && typeof global.history.back === 'function');
+  function isErrorTagGateBlocked(targetView) {
+    const c = state.combat;
+    if (c && c.turnResolved && c.feedback && !c.feedback.ok && c.feedback.attemptId && !c.feedback.selectedErrorTag) {
+      showToast('请先为本题标注 1 个错因，再切换页面！');
+      return true;
+    }
+    if (targetView !== 'title' && Engine.getPendingErrorTags && Engine.getPendingErrorTags().length > 0) {
+      showToast('还有 ' + Engine.getPendingErrorTags().length + ' 道遗留错题未标错因，请先在首页补标！');
+      return true;
+    }
+    return false;
   }
 
-  function safeHistory(method, stateObj, hash) {
-    try { if (global.history && typeof global.history[method] === 'function') global.history[method](stateObj, '', hash || undefined); } catch (e) {}
-  }
-
+  function hasRealHistory() { return Boolean(global.history && typeof global.history.pushState === 'function' && typeof global.history.back === 'function'); }
+  function safeHistory(method, stateObj, hash) { try { if (global.history && typeof global.history[method] === 'function') global.history[method](stateObj, '', hash || undefined); } catch (e) {} }
   function pushModalHistory(dialogId) {
     if (state.handlingPopstate) return;
     const base = state.currentRoute || { key: state.currentRouteKey || 'title', view: state.view || 'title', hash: '#home' };
     safeHistory('pushState', Object.assign({ spire: true }, base, { modal: dialogId, parentRoute: base.key }), base.hash);
   }
-
   function handleDialogCloseCleanup(dialogId) {
     try {
       if (!state.handlingPopstate && hasRealHistory() && global.history.state && global.history.state.modal === dialogId) {
@@ -119,8 +125,9 @@
     }).join('');
     crumbEl.querySelectorAll('[data-crumb-action]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        Sound.SFX.click();
         const act = btn.getAttribute('data-crumb-action');
+        if (isErrorTagGateBlocked(act === 'home' ? 'title' : act)) return;
+        Sound.SFX.click();
         if (act === 'home') renderTitle();
         else if (act === 'map') startClimbOrResume(false);
         else if (act === 'vocab_practice' && global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab('practice');
@@ -133,14 +140,14 @@
     if (openDialog) { openDialog.close(); return true; }
     if (state.view === 'daily') { if (UI.requestExitFocus) UI.requestExitFocus(); return true; }
     if (state.view === 'title') return false;
-    Sound.SFX.click();
-
     if (state.view === 'combat' && state.run && !state.run.isQuickPractice) {
       if ((state.run.hp <= 0 || state.run.pendingDefeat) && UI.finishRun) { UI.finishRun(false); return true; }
       if (state.combat && state.combat.enemy && state.combat.enemy.hp <= 0 && UI.handleCombatVictory) { UI.handleCombatVictory(); return true; }
     }
     const ctx = getBackBarContext();
     const expectedParent = ctx ? ctx.parentKey : 'title';
+    if (isErrorTagGateBlocked(expectedParent === 'title' ? 'title' : 'back')) return false;
+    Sound.SFX.click();
     const prevStackKey = state.navStack.length >= 2 ? state.navStack[state.navStack.length - 2] : '';
 
     // Pop real browser history when previous stack frame matches logical parent (zero duplicate stack entries!)
@@ -184,6 +191,10 @@
       else if (UI.requestExitFocus) UI.requestExitFocus();
       return;
     }
+    if (isErrorTagGateBlocked((st && st.view) ? st.view : 'title')) {
+      safeHistory('pushState', Object.assign({ spire: true }, state.currentRoute), state.currentRoute.hash || '#home');
+      return;
+    }
     if (st && st.modal && (!st.parentRoute || st.parentRoute === state.currentRouteKey)) {
       safeHistory('replaceState', Object.assign({ spire: true }, state.currentRoute), state.currentRoute.hash || '#home');
       return;
@@ -217,6 +228,7 @@
   }
   function hydrateInitialRoute() {
     const hash = String((global.location && global.location.hash) || '').trim();
+    if (hash && hash !== '#home' && hash !== '#daily-report' && isErrorTagGateBlocked('route')) { renderTitle(true); return; }
     if (hash === '#daily' && UI.openDailyFlow) { UI.openDailyFlow(null, true, false); return; }
     if (hash === '#daily-report' && UI.renderDailyReportView) { UI.renderDailyReportView(); return; }
     if (hash === '#mock' && UI.openMockExam) { UI.openMockExam(true); return; }
@@ -366,6 +378,7 @@
   }
 
   function openVocabTrainer(replaceHistory, initialSubTab) {
+    if (isErrorTagGateBlocked('vocab')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
@@ -394,17 +407,17 @@
   }
 
   function startClimbOrResume(forceNew, replaceHistory) {
+    if (isErrorTagGateBlocked('map')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
-    if (!forceNew && state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) {
-      if (UI.finishRun) { UI.finishRun(false); return; }
-    }
+    if (!forceNew && state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) { if (UI.finishRun) { UI.finishRun(false); return; } }
     const saved = Engine.loadRun();
     state.run = (!forceNew && saved && saved.status === 'map' && Array.isArray(saved.map) && saved.map.length === 5) ? saved : Engine.createNewRun('balanced');
     UI.renderMap(Boolean(replaceHistory));
   }
 
   function startQuickPractice(mode, replaceHistory) {
+    if (isErrorTagGateBlocked('practice')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     const cleanMode = Engine.ROOM_META[mode] ? mode : 'listening_dictation';
     state.run = Engine.createQuickPracticeRun(cleanMode);
@@ -535,8 +548,8 @@
 
   /* ==================== Global Shell Wiring & Bootstrap ==================== */
   function bindGlobalEvents() {
-    $('brandHomeBtn').addEventListener('click', function () { Sound.SFX.click(); renderTitle(); });
-    if ($('navHomeBtn')) $('navHomeBtn').addEventListener('click', function () { Sound.SFX.click(); renderTitle(); });
+    $('brandHomeBtn').addEventListener('click', function () { if (isErrorTagGateBlocked('title')) return; Sound.SFX.click(); renderTitle(); });
+    if ($('navHomeBtn')) $('navHomeBtn').addEventListener('click', function () { if (isErrorTagGateBlocked('title')) return; Sound.SFX.click(); renderTitle(); });
     if ($('globalBackBtn')) $('globalBackBtn').addEventListener('click', function () { goBack(); });
     if ($('navPracticeBtn')) $('navPracticeBtn').addEventListener('click', function () { Sound.SFX.click(); startQuickPractice((state.combat && state.combat.mode) || 'listening_dictation'); });
     if ($('navMapBtn')) $('navMapBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
@@ -545,32 +558,23 @@
     if ($('navAudioBtn')) $('navAudioBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openLibraryDialog(); });
     $('navApiBtn').addEventListener('click', function () { Sound.SFX.click(); openApiDialog(); });
     $('navMuteBtn').addEventListener('click', function () { const m = Sound.setMuted(!Sound.isMuted()); $('navMuteBtn').textContent = m ? '🔇' : '🔊'; showToast(m ? '音效已静音' : '音效已开启'); });
-
     if ($('consentAcceptBtn')) $('consentAcceptBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('granted'); updateConsentBanner(); showToast('已同意匿名课题统计，随时可在「错题与报告」关闭或删除'); });
     if ($('consentDeclineBtn')) $('consentDeclineBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('declined'); updateConsentBanner(); showToast('已设为仅本地使用，不会向云端上报任何数据'); });
-
     document.querySelectorAll('[data-close-dialog]').forEach(function (btn) { btn.addEventListener('click', function () { const dlg = $(btn.getAttribute('data-close-dialog')); if (dlg) dlg.close(); }); });
     document.querySelectorAll('dialog.spire-dialog').forEach(function (dlg) {
       dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
       dlg.addEventListener('close', function () { handleDialogCloseCleanup(dlg.id); });
     });
-
     if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('popstate', handlePopState);
-
     document.querySelectorAll('input[name="protocol"]').forEach(function (r) { r.addEventListener('change', function () { syncProtocolFields(r.value, true); }); });
     $('apiBaseUrlInput').addEventListener('input', refreshApiUrlWarning);
     $('apiBaseUrlInput').addEventListener('change', function () {
-      const checked = document.querySelector('input[name="protocol"]:checked');
-      const proto = checked ? checked.value : 'gemini';
+      const checked = document.querySelector('input[name="protocol"]:checked'), proto = checked ? checked.value : 'gemini';
       const nextHost = API.validateBaseUrl($('apiBaseUrlInput').value, proto).host || '';
-      if (state.lastApiHost && nextHost && nextHost !== state.lastApiHost && $('apiKeyInput').value) {
-        $('apiKeyInput').value = '';
-        showToast('检测到接口域名变更为 ' + nextHost + '，已清空原 API Key 防误发');
-      }
-      state.lastApiHost = nextHost;
-      refreshApiUrlWarning();
+      if (state.lastApiHost && nextHost && nextHost !== state.lastApiHost && $('apiKeyInput').value) { $('apiKeyInput').value = ''; showToast('检测到接口域名变更为 ' + nextHost + '，已清空原 API Key 防误发'); }
+      state.lastApiHost = nextHost; refreshApiUrlWarning();
     });
-    $('toggleKeyVisBtn').addEventListener('click', function () { const inp = $('apiKeyInput'); const h = inp.type === 'password'; inp.type = h ? 'text' : 'password'; $('toggleKeyVisBtn').textContent = h ? '隐藏' : '显示'; });
+    $('toggleKeyVisBtn').addEventListener('click', function () { const inp = $('apiKeyInput'), h = inp.type === 'password'; inp.type = h ? 'text' : 'password'; $('toggleKeyVisBtn').textContent = h ? '隐藏' : '显示'; });
     if ($('clearApiKeyBtn')) $('clearApiKeyBtn').addEventListener('click', function () { API.clearApiKey(); $('apiKeyInput').value = ''; $('autoAiRoomsCheck').checked = false; updateApiStatusDot(); showToast('已清除浏览器中的 API Key'); if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody(); });
     $('testApiBtn').addEventListener('click', async function () {
       const msg = $('apiTestMsg'); msg.hidden = false; msg.className = 'api-test-msg'; msg.textContent = '正在测试连通性…';
@@ -579,18 +583,11 @@
     });
     $('apiForm').addEventListener('submit', function (e) {
       e.preventDefault();
-      try {
-        API.saveConfig(readApiForm()); updateApiStatusDot(); $('apiDialog').close();
-        showToast('AI 扩展配置已保存');
-        if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody();
-      } catch (err) {
-        const msg = $('apiTestMsg'); msg.hidden = false; msg.className = 'api-test-msg bad'; msg.textContent = err.message;
-      }
+      try { API.saveConfig(readApiForm()); updateApiStatusDot(); $('apiDialog').close(); showToast('AI 扩展配置已保存'); if (state.view === 'combat' && UI.renderCombatBody) UI.renderCombatBody(); }
+      catch (err) { const msg = $('apiTestMsg'); msg.hidden = false; msg.className = 'api-test-msg bad'; msg.textContent = err.message; }
     });
-
     if (UI.bindCodexEvents) UI.bindCodexEvents();
     if (UI.bindLibraryEvents) UI.bindLibraryEvents();
-
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
         if (document.querySelector('dialog.spire-dialog[open]')) return;
@@ -636,7 +633,7 @@
     isAiReady: isAiReady, updateApiStatusDot: updateApiStatusDot, updateRealmHud: updateRealmHud,
     awardCultivation: awardCultivation, updateTopHud: updateTopHud,
     syncRoute: syncRoute, pushModalHistory: pushModalHistory, handlePopState: handlePopState, updateBackBar: updateBackBar, goBack: goBack,
-    hydrateInitialRoute: hydrateInitialRoute,
+    hydrateInitialRoute: hydrateInitialRoute, isErrorTagGateBlocked: isErrorTagGateBlocked,
     stopRoundTimer: stopRoundTimer, startRoundTimer: startRoundTimer, getRoundElapsedMs: getRoundElapsedMs,
     renderTimerPillHtml: renderTimerPillHtml, buildEloMetricHtml: buildEloMetricHtml,
     stopWaveAnim: stopWaveAnim, startWaveAnim: startWaveAnim,

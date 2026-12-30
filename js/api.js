@@ -139,13 +139,17 @@
   }
 
   function clearApiKey() {
-    writeSessionKey('');
+    // Scrub localStorage FIRST (without calling loadConfig, which would re-migrate a legacy plaintext key into sessionStorage!)
     try {
-      const cur = loadConfig();
-      cur.apiKey = '';
-      cur.autoAiRooms = false;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cur));
+      const raw = localStorage.getItem(STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const cleaned = Object.assign({}, DEFAULT_CFG, (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {}, {
+        apiKey: '',
+        autoAiRooms: false
+      });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
     } catch (e) {}
+    writeSessionKey('');
   }
 
   function isReady(cfgOverride) {
