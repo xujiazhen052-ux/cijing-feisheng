@@ -31,28 +31,75 @@
     const box = $('codexContent');
     if (state.codexTab === 'nemesis') {
       if (!meta.nemesisPool.length) {
-        box.innerHTML = '<p class="muted-note">道心澄明，心魔录当前为空。斗法中答错的题目会自动录入（含 AI 错题快照），按间隔复习机制在后续秘境重现，累计间隔斩胜 3 次即可彻底涤荡。</p>';
+        box.innerHTML = '<p class="muted-note">错题本当前为空。答错的听读题目会自动录入并接入 SM-2 间隔重复队列，易错拼写与听力题自动提高复现频率。</p>';
         return;
       }
       const seq = meta.reviewSeq || 0;
-      box.innerHTML = '<table class="codex-table"><thead><tr><th>试炼</th><th>心魔考点</th><th>误答</th><th>真解</th><th>状态 / 待斩</th></tr></thead><tbody>' +
+      const todayKey = global.SpireSRS ? global.SpireSRS.formatDateKey(new Date()) : '';
+      box.innerHTML = '<table class="codex-table"><thead><tr><th>题型</th><th>考点 / 出处</th><th>误答 → 真解</th><th>SM-2 排期 / 待斩</th><th>精听闭环</th></tr></thead><tbody>' +
         meta.nemesisPool.map(function (m) {
           const ml = (Engine.ROOM_META[m.mode] && Engine.ROOM_META[m.mode].label) || m.mode;
-          const due = !(typeof m.dueAfterSeq === 'number' && seq < m.dueAfterSeq);
-          const statusLabel = due ? '已到期可复试' : ('间隔 ' + (m.dueAfterSeq - seq) + ' 境后重现');
+          const srsCard = global.SpireSRS ? global.SpireSRS.getCard(m.key, todayKey) : null;
+          let statusLabel = !(typeof m.dueAfterSeq === 'number' && seq < m.dueAfterSeq) ? '已到期可复试' : ('间隔 ' + (m.dueAfterSeq - seq) + ' 境后重现');
+          if (srsCard) {
+            statusLabel = srsCard.dueDate <= todayKey
+              ? ('SM-2 今日到期' + (srsCard.trapBoost ? '·高频' : ''))
+              : ('SM-2 ' + srsCard.dueDate + ' 复测（间隔' + srsCard.intervalDays + '天）');
+          }
+          const isListen = String(m.mode || '').startsWith('listening');
+          const listenAct = (isListen && UI.openIntensiveListening)
+            ? '<button type="button" class="ghost-btn vocab-mini-btn" data-codex-listen-key="' + Engine.escapeHtml(m.key) + '">🎧 精听原声</button>'
+            : '<span class="muted-note">-</span>';
           const aiTag = m.snapshot ? ' · AI题' : '';
-          return '<tr><td>' + Engine.escapeHtml(ml + aiTag) + '</td><td>' + Engine.escapeHtml(m.trap || m.label) + '</td><td>' + Engine.escapeHtml(m.lastUserAnswer || '-') + '</td><td><strong>' + Engine.escapeHtml(m.correctAnswer) + '</strong></td><td>' + Engine.escapeHtml(statusLabel) + '（余 ' + m.hitsRemaining + ' 次）</td></tr>';
+          return '<tr><td>' + Engine.escapeHtml(ml + aiTag) + '</td><td>' + Engine.escapeHtml(m.trap || m.label) + '</td><td>' + Engine.escapeHtml(m.lastUserAnswer || '-') + ' → <strong>' + Engine.escapeHtml(m.correctAnswer) + '</strong></td><td>' + Engine.escapeHtml(statusLabel) + '（余 ' + m.hitsRemaining + ' 次）</td><td>' + listenAct + '</td></tr>';
         }).join('') + '</tbody></table>';
+      box.querySelectorAll('[data-codex-listen-key]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const key = btn.getAttribute('data-codex-listen-key');
+          const m = meta.nemesisPool.find(function (x) { return x.key === key; });
+          if (!m) return;
+          const resolved = Engine.resolveBankItem ? Engine.resolveBankItem(m.mode, m.itemId, m.parentId, m.subIndex) : null;
+          if (resolved && UI.openIntensiveListening) {
+            UI.openIntensiveListening(resolved, m.subIndex || 0);
+          } else {
+            UI.showToast('未找到该题原声数据');
+          }
+        });
+      });
     } else if (state.codexTab === 'analytics') {
       const s = Engine.getAnalyticsSummary();
+      const cal = s.bandCalibration || { sampleCount: 0, listeningOffset: 0, readingOffset: 0 };
+      const calTag = cal.sampleCount > 0 ? ('已模考校准 ×' + cal.sampleCount) : '未模考校准';
       const kpiHtml =
         '<div class="analytics-kpi-grid">' +
-          '<div class="analytics-kpi"><div class="analytics-kpi-label">听力 Elo（估分）</div><div class="analytics-kpi-val">' + s.listeningElo + '</div><div class="analytics-kpi-sub">' + Engine.escapeHtml(s.listeningBand) + ' · 均时 ' + s.listeningAvgSec + 's</div></div>' +
-          '<div class="analytics-kpi"><div class="analytics-kpi-label">阅读 Elo（估分）</div><div class="analytics-kpi-val">' + s.readingElo + '</div><div class="analytics-kpi-sub">' + Engine.escapeHtml(s.readingBand) + ' · 均时 ' + s.readingAvgSec + 's</div></div>' +
-          '<div class="analytics-kpi"><div class="analytics-kpi-label">累计逐题日志</div><div class="analytics-kpi-val">' + s.totalAttempts + ' 条</div><div class="analytics-kpi-sub">已校准题数 ' + s.calibratedItems + ' 道</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">听力 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.listeningElo + ' · B' + Engine.escapeHtml(s.listeningCalibratedBand || '5.5') + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.listeningBand) + ' · 均时 ' + s.listeningAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">阅读 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.readingElo + ' · B' + Engine.escapeHtml(s.readingCalibratedBand || '5.5') + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.readingBand) + ' · 均时 ' + s.readingAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">模考校准状态</div><div class="analytics-kpi-val">' + Engine.escapeHtml(calTag) + '</div><div class="analytics-kpi-sub">累计日志 ' + s.totalAttempts + ' 条 · 已校 ' + s.calibratedItems + ' 题</div></div>' +
           '<div class="analytics-kpi"><div class="analytics-kpi-label">超时作答占比</div><div class="analytics-kpi-val">' + s.overtimeRate + '%</div><div class="analytics-kpi-sub">支持导出 CSV / JSON 复盘</div></div>' +
         '</div>';
       const chartsHtml = global.SpireCharts ? global.SpireCharts.buildDiagnosticMarkup(s) : '';
+
+      // Phase 2 Mock Calibration & 20-Min Timed Reading + Phase 3 Writing Curve Card
+      const lastMock = (s.mockHistory && s.mockHistory[0]) || null;
+      const lastTimedR = (s.timedReadingHistory && s.timedReadingHistory[0]) || null;
+      const wSum = (global.SpireWriting && global.SpireWriting.getSummary) ? global.SpireWriting.getSummary() : null;
+      const examCalCardHtml =
+        '<div class="weakness-report-card">' +
+          '<div class="diag-card-head">' +
+            '<h3>整套模考校准 · 20 分钟阅读限时 · 写作重修进度</h3>' +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="codexLaunchMockBtn">整套限时模考</button>' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="codexLaunchTimedReadBtn">20 分钟阅读</button>' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="codexLaunchWritingBtn">写作版本与曲线</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ab-metrics cols-4" style="margin-top:8px;">' +
+            '<div><span>最近模考成绩</span><strong>' + (lastMock ? ('L ' + lastMock.listeningBand.toFixed(1) + ' / R ' + lastMock.readingBand.toFixed(1)) : '暂无模考') + '</strong></div>' +
+            '<div><span>Elo→Band 偏置</span><strong>' + (cal.sampleCount > 0 ? ('L ' + (cal.listeningOffset >= 0 ? '+' : '') + cal.listeningOffset + ' / R ' + (cal.readingOffset >= 0 ? '+' : '') + cal.readingOffset) : '待模考校准') + '</strong></div>' +
+            '<div><span>最近 20 分阅读</span><strong>' + (lastTimedR ? (Math.round((lastTimedR.correct / Math.max(1, lastTimedR.total)) * 100) + '% · ' + Math.round(lastTimedR.elapsedSec / 60) + '分') : '暂无记录') + '</strong></div>' +
+            '<div><span>写作重修 Band</span><strong>' + (wSum && wSum.latestBand ? ('Band ' + wSum.latestBand.toFixed(1) + ' (' + wSum.totalEssays + '篇)') : '待首篇重修') + '</strong></div>' +
+          '</div>' +
+        '</div>';
 
       // A/B Cognitive Load Comparison Card (Roguelike vs Focus)
       const ab = s.abComparison || { roguelike: { count: 0 }, focus: { count: 0 } };
@@ -85,20 +132,25 @@
 
       // Metacognitive Error-Attribution & Personal Weakness Report Card
       const er = s.errorReport || { milestoneTarget: 30, totalAttempts: 0, progressPct: 0, taggedCount: 0, unlocked: false, ranking: [], summaryText: '' };
-      const erBarsHtml = er.ranking.length
-        ? '<div class="error-rank-list">' + er.ranking.slice(0, 6).map(function (rk) {
+      const coreRank = s.coreCauseRanking || [];
+      const coreBarsHtml = coreRank.length
+        ? '<div class="error-rank-list" style="margin-top:10px;">' + coreRank.map(function (rk) {
             return '<div class="error-rank-item">' +
               '<div class="error-rank-top"><strong>' + Engine.escapeHtml(rk.label) + '</strong><span>' + rk.count + ' 次（' + rk.sharePct + '%）</span></div>' +
               '<div class="error-rank-track"><div class="error-rank-fill" style="width:' + Math.max(8, rk.sharePct) + '%"></div></div>' +
               '<div class="error-rank-advice">' + Engine.escapeHtml(rk.advice) + '</div>' +
             '</div>';
           }).join('') + '</div>'
-        : '<p class="muted-note" style="margin:8px 0 0;">尚无已标注错因：答错任意一题后点击反馈卡里的 1 秒「错因标签」即可实时归因积累。</p>';
+        : '<p class="muted-note" style="margin:8px 0 0;">尚无已标注错因：每道错题必选 6 大核心错因，系统将按此自动调整明日任务流配比。</p>';
+
+      const adaptiveNoteHtml = s.adaptivePlan
+        ? '<div class="daily-encourage-note" style="margin-top:10px;"><strong>明日任务流智能配比：</strong>' + Engine.escapeHtml(s.adaptivePlan.summaryText) + '</div>'
+        : '';
 
       const reportHtml =
         '<div class="weakness-report-card">' +
           '<div class="diag-card-head">' +
-            '<h3>个人雅思听读弱点诊断报告（元认知错因归因）</h3>' +
+            '<h3>六大核心错因聚合与明日自适应配比</h3>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
               '<span class="report-status-pill ' + (er.unlocked ? 'unlocked' : '') + '">' + (er.unlocked ? '✓ 完整诊断已解锁' : ('积累进度 ' + er.totalAttempts + '/' + er.milestoneTarget + ' 题 · 实时初诊')) + '</span>' +
               '<button type="button" class="ghost-btn vocab-mini-btn" id="copyWeaknessReportBtn">复制诊断报告 MD</button>' +
@@ -106,7 +158,8 @@
           '</div>' +
           '<div class="error-milestone-bar"><div class="error-milestone-fill" style="width:' + er.progressPct + '%"></div></div>' +
           '<div class="diag-rx-box" style="margin-top:10px;"><strong>错因诊断结论（已标注 ' + er.taggedCount + ' / ' + er.totalWrong + ' 错题）：</strong>' + Engine.escapeHtml(er.summaryText) + '</div>' +
-          erBarsHtml +
+          adaptiveNoteHtml +
+          coreBarsHtml +
         '</div>';
 
       const tableHtml = s.recentLogs.length
@@ -160,7 +213,60 @@
           '</div>';
       }
 
-      box.innerHTML = kpiHtml + chartsHtml + abHtml + reportHtml + telemetryHtml + tableHtml;
+      // Local-Only Weekly Self-Discipline & Interruption Review Card
+      let disciplineHtml = '';
+      if (global.SpireDiscipline) {
+        const wr = global.SpireDiscipline.getWeeklyReview();
+        const intBars = wr.totalInterruptions7d > 0
+          ? '<div class="error-rank-list" style="margin-top:10px;">' + wr.reasonBreakdown.filter(function (x) { return x.count > 0; }).map(function (rk) {
+              return '<div class="error-rank-item">' +
+                '<div class="error-rank-top"><strong>' + Engine.escapeHtml(rk.label) + '</strong><span>' + rk.count + ' 次（' + rk.sharePct + '%）</span></div>' +
+                '<div class="error-rank-track"><div class="error-rank-fill" style="width:' + Math.max(8, rk.sharePct) + '%"></div></div>' +
+              '</div>';
+            }).join('') + '</div>'
+          : '<p class="muted-note" style="margin:8px 0 0;">近 7 天暂无中途退出记录，专注状态很稳！</p>';
+        disciplineHtml =
+          '<div class="weakness-report-card">' +
+            '<div class="diag-card-head">' +
+              '<h3>每周自律与中断原因复盘（纯本地）</h3>' +
+              '<button type="button" class="ghost-btn vocab-mini-btn" id="codexOpenDailyReportBtn">查看今日战报</button>' +
+            '</div>' +
+            '<div class="ab-metrics cols-4" style="margin-top:6px;">' +
+              '<div><span>连续打卡</span><strong>' + wr.streak.currentDays + ' 天</strong></div>' +
+              '<div><span>本周打卡</span><strong>' + wr.streak.weekDone + '/7 天（' + wr.streak.weekRatePct + '%）</strong></div>' +
+              '<div><span>本周护签符</span><strong>' + (wr.streak.shieldAvailable ? '可用 (1/1)' : '已用 (0/1)') + '</strong></div>' +
+              '<div><span>近7天中断</span><strong>' + wr.totalInterruptions7d + ' 次</strong></div>' +
+            '</div>' +
+            '<div class="diag-rx-box" style="margin-top:10px;">' + Engine.escapeHtml(wr.advice) + '</div>' +
+            intBars +
+          '</div>';
+      }
+
+      box.innerHTML = kpiHtml + examCalCardHtml + disciplineHtml + chartsHtml + abHtml + reportHtml + telemetryHtml + tableHtml;
+      if ($('codexLaunchMockBtn') && UI.openMockExam) {
+        $('codexLaunchMockBtn').addEventListener('click', function () {
+          if ($('codexDialog') && $('codexDialog').open) $('codexDialog').close();
+          UI.openMockExam(false);
+        });
+      }
+      if ($('codexLaunchTimedReadBtn') && UI.openTimedReading) {
+        $('codexLaunchTimedReadBtn').addEventListener('click', function () {
+          if ($('codexDialog') && $('codexDialog').open) $('codexDialog').close();
+          UI.openTimedReading(false);
+        });
+      }
+      if ($('codexLaunchWritingBtn') && UI.openWritingStudio) {
+        $('codexLaunchWritingBtn').addEventListener('click', function () {
+          if ($('codexDialog') && $('codexDialog').open) $('codexDialog').close();
+          UI.openWritingStudio(false, { tab: 'history' });
+        });
+      }
+      if ($('codexOpenDailyReportBtn') && UI.renderDailyReportView) {
+        $('codexOpenDailyReportBtn').addEventListener('click', function () {
+          if ($('codexDialog') && $('codexDialog').open) $('codexDialog').close();
+          UI.renderDailyReportView();
+        });
+      }
       if ($('telemetryConsentToggle') && global.SpireTelemetry) {
         $('telemetryConsentToggle').addEventListener('change', function (e) {
           global.SpireTelemetry.setConsent(e.target.checked ? 'granted' : 'declined');

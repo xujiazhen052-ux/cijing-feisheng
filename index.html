@@ -280,6 +280,59 @@
     </div>
   </dialog>
 
+  <!-- Exit Focus Confirmation & Interruption Reason Dialog -->
+  <dialog class="spire-dialog" id="focusExitDialog" aria-labelledby="focusExitTitle">
+    <form method="dialog" class="dialog-shell" id="focusExitForm">
+      <div class="dialog-head">
+        <h2 id="focusExitTitle">确定中断本次专注修行？</h2>
+        <button type="button" class="close-btn" data-close-dialog="focusExitDialog" aria-label="继续专注">✕</button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-intro">当前进度与已专注时长会自动保存，下次打开直接断点续学。请记录本次中断原因，周末复盘时会汇总给你看：</p>
+        <div class="interrupt-radio-grid" role="radiogroup" aria-label="选择中断原因">
+          <label class="interrupt-opt"><input type="radio" name="interruptReason" value="too_hard" checked><span>题目太难卡住了</span></label>
+          <label class="interrupt-opt"><input type="radio" name="interruptReason" value="too_tired"><span>精力耗尽太累了</span></label>
+          <label class="interrupt-opt"><input type="radio" name="interruptReason" value="phone"><span>忍不住想玩手机</span></label>
+          <label class="interrupt-opt"><input type="radio" name="interruptReason" value="other"><span>突发事务 / 其他</span></label>
+        </div>
+        <div class="field-group" style="margin-top:12px;">
+          <label class="field-label" for="focusExitNote">补充一句备注（选填）</label>
+          <input type="text" id="focusExitNote" class="text-input" maxlength="120" placeholder="例如：阅读长难句读不进去、临时有课…">
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="primary-btn" data-close-dialog="focusExitDialog">继续留在专注模式</button>
+        <button type="submit" class="ghost-btn danger-btn" id="confirmExitFocusBtn">确认退出并记录</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Custom Weekly 4-Skill Plan Dialog -->
+  <dialog class="spire-dialog dialog-wide" id="planConfigDialog" aria-labelledby="planConfigTitle">
+    <form method="dialog" class="dialog-shell" id="planConfigForm">
+      <div class="dialog-head">
+        <h2 id="planConfigTitle">自定义每周四项学习计划</h2>
+        <button type="button" class="close-btn" data-close-dialog="planConfigDialog" aria-label="关闭">✕</button>
+      </div>
+      <div class="dialog-body" id="planConfigBody"></div>
+      <div class="dialog-foot">
+        <button type="button" class="ghost-btn" data-close-dialog="planConfigDialog">取消</button>
+        <button type="submit" class="primary-btn" id="savePlanConfigBtn">保存本周计划</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Intensive Listening Loop Dialog (精听闭环：原声定位 + 原文对照 + 同义替换归档) -->
+  <dialog class="spire-dialog dialog-wide" id="intensiveListenDialog" aria-labelledby="intensiveListenTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="intensiveListenTitle">听力精听闭环 · 原声时间点与原文对照</h2>
+        <button type="button" class="close-btn" data-close-dialog="intensiveListenDialog" aria-label="关闭">✕</button>
+      </div>
+      <div class="dialog-body" id="intensiveListenBody"></div>
+    </div>
+  </dialog>
+
   <script defer src="js/web-config.js"></script>
   <script defer src="js/cloud-telemetry.js"></script>
   <script defer src="js/data.js"></script>
@@ -288,9 +341,15 @@
   <script defer src="js/api.js"></script>
   <script defer src="js/sound.js"></script>
   <script defer src="js/engine.js"></script>
+  <script defer src="js/srs.js"></script>
+  <script defer src="js/discipline.js"></script>
+  <script defer src="js/writing.js"></script>
   <script defer src="js/arena.js"></script>
   <script defer src="js/analytics-charts.js"></script>
   <script defer src="js/ui.js"></script>
+  <script defer src="js/view-daily.js"></script>
+  <script defer src="js/view-exam.js"></script>
+  <script defer src="js/view-writing.js"></script>
   <script defer src="js/view-codex.js"></script>
   <script defer src="js/view-library.js"></script>
   <script defer src="js/view-map.js"></script>

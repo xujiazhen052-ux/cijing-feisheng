@@ -52,6 +52,7 @@
     state.view = 'combat';
     state.combat = {
       isQuickPractice: true,
+      isDailyTask: false,
       node: null,
       enemy: { id: 'practice', name: '自由练习', hp: 999, maxHp: 999, shield: 0, atk: 0, isBoss: false, isElite: false },
       mode: cleanMode,
@@ -63,6 +64,8 @@
       roundStartedAt: Date.now(),
       lastElapsedMs: 0,
       usedHintThisRound: false,
+      usedAiReroll: false,
+      revealedTranscriptThisRound: false,
       intent: null,
       turnResolved: false,
       advancing: false,
@@ -90,6 +93,85 @@
     if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + cleanMode, view: 'practice', mode: cleanMode, hash: '#practice-' + cleanMode }, Boolean(replaceHistory));
     $('stage').innerHTML = '<div class="combat-wrap quick-practice-wrap" id="combatWrap"><div id="combatBody"></div></div>';
     loadNextRoundItem(false);
+  }
+
+  function mountDailyCombatQuestion(mode, seg, forcedSrsCard) {
+    cancelPendingAi();
+    Sound.stopSpeech();
+    UI.stopWaveAnim();
+    UI.stopRoundTimer();
+
+    const cleanMode = Engine.ROOM_META[mode] ? mode : 'listening_dictation';
+    if (!state.run || !state.run.isDailyTaskRun) {
+      state.run = Engine.createQuickPracticeRun(cleanMode);
+      state.run.isDailyTaskRun = true;
+      state.run.seenDailyNemesisKeys = [];
+      if (global.SpireDiscipline && global.SpireDiscipline.getTodayEarnedKeys) {
+        const earned = global.SpireDiscipline.getTodayEarnedKeys();
+        earned.forEach(function (k) {
+          const parts = String(k).split(':');
+          const idPart = (parts.length > 1 ? parts.slice(1).join(':') : k).split('#')[0];
+          if (idPart && !state.run.usedItemIds.includes(idPart)) state.run.usedItemIds.push(idPart);
+        });
+      }
+    }
+    state.run.practiceMode = cleanMode;
+    Engine.advanceReviewSeq();
+
+    state.view = 'daily';
+    state.combat = {
+      isQuickPractice: true,
+      isDailyTask: true,
+      dailySegId: seg ? seg.id : 'review',
+      dailySegNote: seg && seg.note ? seg.note : '',
+      dailyResolution: null,
+      node: null,
+      enemy: { id: 'daily', name: '今日修行', hp: 999, maxHp: 999, shield: 0, atk: 0, isBoss: false, isElite: false },
+      mode: cleanMode,
+      item: null,
+      subIndex: 0,
+      turnIndex: 0,
+      consecutiveMisses: 0,
+      seenNemesisKeys: state.run.seenDailyNemesisKeys || [],
+      roundStartedAt: Date.now(),
+      lastElapsedMs: 0,
+      usedHintThisRound: false,
+      usedAiReroll: false,
+      revealedTranscriptThisRound: false,
+      intent: null,
+      turnResolved: false,
+      advancing: false,
+      victoryHandled: false,
+      feedback: null,
+      loadingAi: false,
+      usedSlowThisTurn: false,
+      blindMode: true,
+      forceTtsFallback: false,
+      speakingLineIdx: -1,
+      turnSignalFlashed: false,
+      pinnedSentenceIdx: null,
+      lensHintIdx: null,
+      lensHintPara: null,
+      lensHintNote: '',
+      eliminatedOptions: [],
+      eliminatedPins: [],
+      synonymState: null,
+      dictationHintRevealed: false,
+      aiDiagnosisText: '',
+      aiDiagnosing: false
+    };
+
+    if (forcedSrsCard && Engine.resolveBankItem) {
+      const resolved = Engine.resolveBankItem(forcedSrsCard.mode, forcedSrsCard.itemId, forcedSrsCard.parentId, forcedSrsCard.subIndex);
+      if (resolved) {
+        resolved.isNemesisRevenge = true;
+        applyEncounterItem(resolved);
+        return;
+      }
+    }
+    const preferNemesis = Boolean(seg && (seg.id === 'review' || seg.id === 'min10'));
+    const pickOpts = { excludeNemesisKeys: state.combat.seenNemesisKeys };
+    applyEncounterItem(Engine.pickFromBank(state.run, cleanMode, preferNemesis, pickOpts));
   }
 
   function saveEnemySnapshot(run, node, enemy) {
@@ -134,6 +216,7 @@
     state.view = 'combat';
     state.combat = {
       isQuickPractice: false,
+      isDailyTask: false,
       node: node,
       enemy: enemy,
       mode: activeMode,
@@ -145,6 +228,8 @@
       roundStartedAt: Date.now(),
       lastElapsedMs: 0,
       usedHintThisRound: false,
+      usedAiReroll: false,
+      revealedTranscriptThisRound: false,
       intent: Engine.computeEnemyIntent(enemy, 0),
       turnResolved: false,
       advancing: false,
@@ -283,7 +368,7 @@
     }
 
     c.turnResolved = false; c.advancing = false; c.feedback = null; c.usedSlowThisTurn = false;
-    c.usedHintThisRound = false; c.forceTtsFallback = false;
+    c.usedHintThisRound = false; c.usedAiReroll = Boolean(forceAi); c.revealedTranscriptThisRound = false; c.forceTtsFallback = false;
     c.speakingLineIdx = -1; c.turnSignalFlashed = false;
     c.pinnedSentenceIdx = null; c.lensHintIdx = null; c.lensHintPara = null; c.lensHintNote = '';
     c.eliminatedOptions = []; c.eliminatedPins = [];
@@ -303,8 +388,8 @@
     cancelPendingAi();
     const pickOpts = { excludeNemesisKeys: c.seenNemesisKeys };
     const cfg = API.loadConfig();
-    const canAi = c.mode !== 'listening_map' && UI.isAiReady();
-    if (forceAi || (cfg.autoAiRooms && canAi)) {
+    const canAi = !c.isDailyTask && c.mode !== 'listening_map' && UI.isAiReady();
+    if (!c.isDailyTask && (forceAi || (cfg.autoAiRooms && canAi))) {
       const reqSeq = ++aiRequestSeq;
       const reqMode = c.mode;
       const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -459,19 +544,41 @@
     let xpGain = opts.singleHitOnly ? 6 : (opts.isCrit ? 18 : 12);
 
     if (opts.itemId) {
-      const nem = Engine.progressNemesis(c.mode, opts.itemId);
+      const nem = Engine.progressNemesis(c.mode, opts.itemId, {
+        usedHint: Boolean(c.usedHintThisRound || c.dictationHintRevealed),
+        overtime: Boolean(c.overtimeShieldTotal > 0)
+      });
       if (nem.wasNemesis) {
         run.runStats.nemesisDefeated += 1;
         xpGain += 8;
-        UI.showToast(nem.sealed ? '旧错题连续答对 3 次，已移出错题本！' : ('旧错题复习成功！还差 ' + nem.remaining + ' 次即可彻底掌握'));
+        const srsSuffix = nem.srsNextDays ? (' · SM-2 已排 ' + nem.srsNextDays + ' 天后复测') : '';
+        UI.showToast(nem.sealed ? ('旧错题连续答对 3 次，已移出错题本！' + srsSuffix) : ('旧错题复习成功！还差 ' + nem.remaining + ' 次即可彻底掌握' + srsSuffix));
       }
     }
 
+    const antiFarmKey = opts.itemKey || (c.mode + ':' + (opts.itemId || (c.item && c.item.id) || ''));
+    const antiFarm = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+      ? global.SpireDiscipline.evaluateReward({
+          itemKey: antiFarmKey,
+          usedHint: Boolean(c.usedHintThisRound || c.dictationHintRevealed),
+          usedSlow: Boolean(c.usedSlowThisTurn),
+          revealedTranscript: Boolean(c.mode === 'listening_distractor' && (c.revealedTranscriptThisRound || !c.blindMode)),
+          usedAiReroll: Boolean(c.usedAiReroll),
+          commit: !opts.singleHitOnly
+        })
+      : { factor: 1, countsForDaily: true, duplicateToday: false, reason: '' };
+    xpGain = Math.round(xpGain * antiFarm.factor);
+
+    const buildNote = function (granted) {
+      if (granted > 0) return ' · +' + granted + ' 修为' + (antiFarm.reason ? ('（' + antiFarm.reason + '）') : '');
+      return antiFarm.reason ? (' · +0 修为（' + antiFarm.reason + '）') : '';
+    };
+
     if (c.isQuickPractice) {
       if (opts.isCrit) Sound.SFX.crit(); else Sound.SFX.hit(run.combo);
-      UI.awardCultivation(xpGain, false);
+      if (xpGain > 0) UI.awardCultivation(xpGain, false);
       UI.updateTopHud();
-      return { dmg: 0, xpGain: xpGain, extraNote: ' · +' + xpGain + ' 修为' };
+      return { dmg: 0, xpGain: xpGain, countsForDaily: antiFarm.countsForDaily, duplicateToday: antiFarm.duplicateToday, extraNote: buildNote(xpGain) };
     }
 
     let perHit = baseDamage + (isListening ? run.listeningBonus : run.readingBonus) + Math.min(10, (run.combo - 1) * 3);
@@ -504,7 +611,28 @@
     UI.updateTopHud();
     syncArena();
 
-    return { dmg: dmg, xpGain: allowedXp, extraNote: allowedXp > 0 ? (' · +' + allowedXp + ' 修为') : '' };
+    return { dmg: dmg, xpGain: allowedXp, countsForDaily: antiFarm.countsForDaily, duplicateToday: antiFarm.duplicateToday, extraNote: buildNote(allowedXp) };
+  }
+
+  function notifyDailyResolution(c, ok, itemKey, dealRes) {
+    let countsForDaily = true;
+    if (ok && dealRes) {
+      countsForDaily = dealRes.countsForDaily !== false;
+    } else if (!ok) {
+      if (global.SpireDiscipline && global.SpireDiscipline.evaluateReward) {
+        const chk = global.SpireDiscipline.evaluateReward({ itemKey: itemKey, usedAiReroll: Boolean(c.usedAiReroll), commit: true });
+        countsForDaily = chk.countsForDaily !== false;
+      } else {
+        countsForDaily = !c.usedAiReroll;
+      }
+    }
+    if (c.isDailyTask && global.SpireDailyView && global.SpireDailyView.handleDailyQuestionResolved) {
+      c.dailyResolution = global.SpireDailyView.handleDailyQuestionResolved({
+        correct: Boolean(ok),
+        xpGain: ok && dealRes ? (dealRes.xpGain || 0) : 0,
+        countsForDaily: countsForDaily
+      });
+    }
   }
 
   function applyEnemyCounter(multiplier) {
@@ -546,7 +674,17 @@
     const run = state.run;
     const c = state.combat;
     if (!c || c.advancing) return;
+    // Mandatory Phase 2 Error-Cause Attribution Gate: every wrong answer must pick 1 of the 6 core causes before advancing
+    if (c.feedback && !c.feedback.ok && c.feedback.attemptId && !c.feedback.selectedErrorTag) {
+      UI.showToast('请先标注本题错因（没听清 / 拼写错 / 同义替换没识别 / 定位错 / 被干扰项骗 / 时间不够），再进入下一题');
+      return;
+    }
     c.advancing = true;
+
+    if (c.isDailyTask && global.SpireDailyView && global.SpireDailyView.handleDailyAdvance) {
+      global.SpireDailyView.handleDailyAdvance();
+      return;
+    }
 
     if (!c.isQuickPractice) {
       if (run.hp <= 0) { finishRun(false); return; }
@@ -650,6 +788,22 @@
     const aiBtnHtml = (c.mode !== 'listening_map' && UI.isAiReady())
       ? '<button type="button" class="ghost-btn" id="forgeAiQuestionBtn"' + (aiBlocked ? ' disabled' : '') + '>AI 换新题</button>'
       : '';
+
+    if (c.isDailyTask) {
+      const segNoteHtml = c.dailySegNote
+        ? (Engine.escapeHtml(c.dailySegNote) + ' · 提示/原文/慢放修为折算 ×0.5')
+        : '专注模式：真实独立作答全额发奖；使用提示、原文或慢放修为折算 ×0.5。';
+      body.innerHTML =
+        '<div class="focus-tactical-bar daily-assist-bar">' +
+          '<div class="dock-left"><span class="muted-note">' + segNoteHtml + '</span></div>' +
+          '<div class="dock-right">' +
+            '<button type="button" class="ghost-btn" id="focusHintBtn"' + (c.turnResolved || c.loadingAi || c.usedHintThisRound ? ' disabled' : '') + '>💡 线索提示 (×0.5)</button>' +
+          '</div>' +
+        '</div>' +
+        deskHtml;
+      bindCombatEvents();
+      return;
+    }
 
     if (c.isQuickPractice) {
       const doneCount = (run.runStats.listeningTotal || 0) + (run.runStats.readingTotal || 0);
@@ -926,9 +1080,14 @@
     const c = state.combat;
     if (!c.turnResolved || !c.feedback) return '';
     const fb = c.feedback;
-    const nextLabel = c.isQuickPractice
+    let nextLabel = c.isQuickPractice
       ? '下一题 (Enter)'
       : (state.run.hp <= 0 ? '查看本局复盘 (Enter)' : (c.enemy.hp <= 0 ? (c.enemy.isBoss ? '通关飞升！(Enter)' : '本关通关，继续 (Enter)') : '下一题 (Enter)'));
+    if (c.isDailyTask && c.dailyResolution) {
+      if (c.dailyResolution.planCompleted) nextLabel = '查看今日战报 ✓ (Enter)';
+      else if (c.dailyResolution.segmentJustCompleted) nextLabel = '进入下一段任务 → (Enter)';
+      else nextLabel = '继续下一题 (Enter)';
+    }
 
     // Folded by default for clean, distraction-free reading
     let detailInner = '';
@@ -954,20 +1113,26 @@
       : '';
 
     let errorTagHtml = '';
+    const needMandatoryTag = Boolean(!fb.ok && fb.attemptId && !fb.selectedErrorTag);
     if (!fb.ok && fb.attemptId) {
       const tags = Engine.getErrorTagsForMode(fb.mode || c.mode);
-      const chips = tags.map(function (t) {
+      const keys = ['A', 'B', 'C', 'D', 'E', 'F'];
+      const chips = tags.map(function (t, idx) {
         const picked = fb.selectedErrorTag === t.id;
-        return '<button type="button" class="error-tag-chip' + (picked ? ' active' : '') + '" data-error-tag="' + Engine.escapeHtml(t.id) + '">' + (picked ? '✓ ' : '') + Engine.escapeHtml(t.label) + '</button>';
+        return '<button type="button" class="error-tag-chip' + (picked ? ' active' : '') + '" data-error-tag="' + Engine.escapeHtml(t.id) + '">' + (picked ? '✓ ' : ('[' + (keys[idx] || '') + '] ')) + Engine.escapeHtml(t.label) + '</button>';
       }).join('');
-      const statusText = fb.selectedErrorTag ? '已记录，可改选' : '点一下错因，自动生成个人弱点报告';
+      const statusText = fb.selectedErrorTag ? '✓ 已记录错因，将自动调整明日任务流配比' : '必选：请点选 1 项错因（或按 A–F 键）后进入下一题';
       errorTagHtml =
-        '<div class="error-tag-box">' +
-          '<div class="error-tag-head"><strong>为什么错？（可选 1 秒自检）</strong><span class="error-tag-status" id="errorTagStatus">' + statusText + '</span></div>' +
+        '<div class="error-tag-box' + (needMandatoryTag ? ' is-required' : '') + '">' +
+          '<div class="error-tag-head"><strong>错因必选标注（驱动 SM-2 与明日配比）</strong><span class="error-tag-status" id="errorTagStatus">' + statusText + '</span></div>' +
           '<div class="error-tag-chips">' + chips + '</div>' +
         '</div>';
     }
 
+    const isListeningMode = String(fb.mode || c.mode || '').startsWith('listening');
+    const intensiveBtnHtml = (isListeningMode && UI.openIntensiveListening)
+      ? '<button type="button" class="ghost-btn" id="openIntensiveListenBtn">🎧 精听原声与原文对照</button>'
+      : '';
     const isWeb = API.isStaticWebMode && API.isStaticWebMode();
     const pdfBtnHtml = (!isWeb && fb.bookNum)
       ? '<button type="button" class="ghost-btn" id="openSourceBookBtn" data-book-num="' + fb.bookNum + '">查阅《剑' + fb.bookNum + '》</button>'
@@ -976,11 +1141,12 @@
       ? '<button type="button" class="ghost-btn" id="aiDiagnoseBtn"' + (c.aiDiagnosing ? ' disabled' : '') + '>' + (c.aiDiagnosing ? 'AI 解析中…' : 'AI 补充解析') + '</button>'
       : '';
 
+    const nextBtnText = needMandatoryTag ? '请先选 1 个错因，再进入下一题' : nextLabel;
     return '<div class="feedback-panel ' + (fb.ok ? 'ok' : 'bad') + '">' +
       '<div class="feedback-title">' + Engine.escapeHtml(fb.title) + '</div>' +
       '<div class="feedback-body">' + fb.bodyHtml + '</div>' +
       errorTagHtml +
-      '<div class="feedback-actions"><button type="button" class="primary-btn" id="nextTurnBtn">' + nextLabel + '</button>' + pdfBtnHtml + aiAutopsyHtml + '</div>' +
+      '<div class="feedback-actions"><button type="button" class="primary-btn" id="nextTurnBtn" data-next-label="' + Engine.escapeHtml(nextLabel) + '"' + (needMandatoryTag ? ' disabled' : '') + '>' + Engine.escapeHtml(nextBtnText) + '</button>' + intensiveBtnHtml + pdfBtnHtml + aiAutopsyHtml + '</div>' +
       analysisHtml +
       (c.aiDiagnosisText ? '<div class="ai-box">' + Engine.escapeHtml(c.aiDiagnosisText) + '</div>' : '') +
     '</div>';
@@ -1014,22 +1180,15 @@
 
     document.querySelectorAll('[data-error-tag]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        if (!c.feedback || !c.feedback.attemptId) return;
-        const tid = btn.getAttribute('data-error-tag');
-        const tag = Engine.tagAttemptError(c.feedback.attemptId, tid);
-        if (tag) {
-          Sound.SFX.click();
-          c.feedback.selectedErrorTag = tag.id;
-          document.querySelectorAll('[data-error-tag]').forEach(function (b) {
-            const act = b.getAttribute('data-error-tag') === tag.id;
-            b.classList.toggle('active', act);
-            const tDef = Engine.getErrorTagById(b.getAttribute('data-error-tag'));
-            b.textContent = (act ? '✓ ' : '') + (tDef ? tDef.label : b.textContent);
-          });
-          if ($('errorTagStatus')) $('errorTagStatus').textContent = '已记录：「' + tag.label + '」';
-        }
+        selectErrorTagForFeedback(btn.getAttribute('data-error-tag'));
       });
     });
+    if ($('openIntensiveListenBtn') && UI.openIntensiveListening) {
+      $('openIntensiveListenBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        UI.openIntensiveListening(c.item, c.subIndex);
+      });
+    }
 
     if ($('cancelAiLoadBtn')) {
       $('cancelAiLoadBtn').addEventListener('click', function () {
@@ -1063,7 +1222,7 @@
         playCurrentCombatAudio(0.78);
       });
     }
-    if ($('toggleBlindBtn')) $('toggleBlindBtn').addEventListener('click', function () { c.blindMode = !c.blindMode; renderCombatBody(); });
+    if ($('toggleBlindBtn')) $('toggleBlindBtn').addEventListener('click', function () { c.blindMode = !c.blindMode; if (!c.blindMode) c.revealedTranscriptThisRound = true; renderCombatBody(); });
     if ($('toggleAudioSourceBtn')) {
       $('toggleAudioSourceBtn').addEventListener('click', function () {
         Sound.stopSpeech();
@@ -1146,15 +1305,17 @@
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
+    let dealRes = null;
     if (ok) {
       const cleanCrit = !c.usedSlowThisTurn && !eloRes.overtime;
-      const res = dealDamageToEnemy(20, { isCrit: cleanCrit, itemId: item.id });
-      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, res, cleanCrit ? '常速暴击' : ''), bodyHtml: Engine.escapeHtml(item.explanation) + '<br><span class="muted-note">原音：' + Engine.escapeHtml(item.spoken) + '</span>', paraphraseText: paraText };
+      dealRes = dealDamageToEnemy(20, { isCrit: cleanCrit, itemId: item.id, itemKey: 'listening_dictation:' + item.id });
+      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, dealRes, cleanCrit ? '常速暴击' : ''), bodyHtml: Engine.escapeHtml(item.explanation) + '<br><span class="muted-note">原音：' + Engine.escapeHtml(item.spoken) + '</span>', paraphraseText: paraText };
     } else {
       const hit = applyEnemyCounter(1);
       Engine.recordMistake({ mode: 'listening_dictation', itemId: item.id, parentId: item.id, itemSnapshot: item.isAiGenerated ? item : null, label: item.topic, trap: item.trapType, correctAnswer: item.displayAnswer, userAnswer: userVal.trim() || '(空)', paraphrase: item.paraphrase });
       c.feedback = { ok: false, attemptId: eloRes.attemptId, mode: c.mode, selectedErrorTag: '', eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: badHeadline(c, hit), bodyHtml: '拼写对比：' + Engine.buildSpellingDiff(userVal, item.displayAnswer) + '<br>' + Engine.escapeHtml(item.explanation), paraphraseText: paraText, autopsyContext: { modeLabel: '雅思听力填空', prompt: item.sentenceBefore + '____' + item.sentenceAfter + ' | ' + item.spoken, userAnswer: userVal.trim() || '(空)', correctAnswer: item.displayAnswer, note: item.explanation } };
     }
+    notifyDailyResolution(c, ok, 'listening_dictation:' + item.id, dealRes);
     renderCombatBody();
   }
 
@@ -1169,19 +1330,22 @@
       mode: 'listening_distractor', skill: 'listening', itemKey: item.id, band: item.band,
       sourceTag: item.sourceTag || item.part, correct: ok, timeMs: timeMs,
       overtimeShield: c.overtimeShieldTotal || 0,
-      usedHint: c.usedHintThisRound || !c.blindMode,
+      usedHint: c.usedHintThisRound || c.revealedTranscriptThisRound || !c.blindMode,
       userAnswer: item.options[pickedIdx], correctAnswer: item.options[item.correctIndex]
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
+    let dealRes = null;
     if (ok) {
-      const res = dealDamageToEnemy(20, { isCrit: c.blindMode, itemId: item.id });
-      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, res, c.blindMode ? '盲听暴击' : ''), bodyHtml: '转折信号：<strong>' + Engine.escapeHtml(item.turnSignalWord) + '</strong> · ' + Engine.escapeHtml(item.trapExplanation), paraphraseText: paraText };
+      const blindPure = c.blindMode && !c.revealedTranscriptThisRound;
+      dealRes = dealDamageToEnemy(20, { isCrit: blindPure, itemId: item.id, itemKey: 'listening_distractor:' + item.id });
+      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, dealRes, blindPure ? '盲听暴击' : ''), bodyHtml: '转折信号：<strong>' + Engine.escapeHtml(item.turnSignalWord) + '</strong> · ' + Engine.escapeHtml(item.trapExplanation), paraphraseText: paraText };
     } else {
       const hit = applyEnemyCounter(1);
       Engine.recordMistake({ mode: 'listening_distractor', itemId: item.id, parentId: item.id, itemSnapshot: item.isAiGenerated ? item : null, label: item.topic, trap: '转折干扰 · ' + item.turnSignalWord, correctAnswer: item.options[item.correctIndex], userAnswer: item.options[pickedIdx], paraphrase: item.paraphrase });
       c.feedback = { ok: false, attemptId: eloRes.attemptId, mode: c.mode, selectedErrorTag: '', eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: badHeadline(c, hit), bodyHtml: '正确答案：<strong>' + Engine.escapeHtml(item.options[item.correctIndex]) + '</strong><br>' + Engine.escapeHtml(item.trapExplanation), paraphraseText: paraText, autopsyContext: { modeLabel: '雅思听力干扰选择', prompt: item.question, userAnswer: item.options[pickedIdx], correctAnswer: item.options[item.correctIndex], note: item.trapExplanation } };
     }
+    notifyDailyResolution(c, ok, 'listening_distractor:' + item.id, dealRes);
     renderCombatBody();
   }
 
@@ -1201,14 +1365,16 @@
     });
     let paraText = '';
     if (item.paraphrase && item.paraphrase.stem && item.paraphrase.match) { Engine.recordParaphrase(item.paraphrase.stem, item.paraphrase.match, item.topic); paraText = item.paraphrase.stem + ' ↔ ' + item.paraphrase.match; }
+    let dealRes = null;
     if (ok) {
-      const res = dealDamageToEnemy(20, { isCrit: !eloRes.overtime, itemId: item.id });
-      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, res, ''), bodyHtml: Engine.escapeHtml(item.explanation), paraphraseText: paraText };
+      dealRes = dealDamageToEnemy(20, { isCrit: !eloRes.overtime, itemId: item.id, itemKey: 'reading_heading:' + item.id });
+      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: okHeadline(c, dealRes, ''), bodyHtml: Engine.escapeHtml(item.explanation), paraphraseText: paraText };
     } else {
       const hit = applyEnemyCounter(1);
       Engine.recordMistake({ mode: 'reading_heading', itemId: item.id, parentId: item.id, itemSnapshot: item.isAiGenerated ? item : null, label: item.topic, trap: '主旨偏离', correctAnswer: item.options[item.correctIndex], userAnswer: item.options[pickedIdx], paraphrase: item.paraphrase });
       c.feedback = { ok: false, attemptId: eloRes.attemptId, mode: c.mode, selectedErrorTag: '', eloHtml: UI.buildEloMetricHtml(eloRes), pickedIndex: pickedIdx, sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: item.analysis || null, title: badHeadline(c, hit), bodyHtml: '正确主旨：<strong>' + Engine.escapeHtml(item.options[item.correctIndex]) + '</strong><br>' + Engine.escapeHtml(item.explanation), paraphraseText: paraText, autopsyContext: { modeLabel: '雅思阅读段落主旨', prompt: item.paragraph, userAnswer: item.options[pickedIdx], correctAnswer: item.options[item.correctIndex], note: item.explanation } };
     }
+    notifyDailyResolution(c, ok, 'reading_heading:' + item.id, dealRes);
     renderCombatBody();
   }
 
@@ -1227,14 +1393,16 @@
       usedHint: c.usedHintThisRound || c.dictationHintRevealed,
       userAnswer: '坐标 ' + pinId, correctAnswer: '坐标 ' + mission.correctPin
     });
+    let dealRes = null;
     if (ok) {
-      const res = dealDamageToEnemy(20, { isCrit: !c.usedSlowThisTurn && !eloRes.overtime, itemId: exactItemKey });
-      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: mission.analysis || null, pickedPin: pinId, title: okHeadline(c, res, ''), bodyHtml: Engine.escapeHtml(mission.explanation) + '<br><span class="muted-note">路径关键词：' + Engine.escapeHtml(mission.keywords) + '</span>' };
+      dealRes = dealDamageToEnemy(20, { isCrit: !c.usedSlowThisTurn && !eloRes.overtime, itemId: exactItemKey, itemKey: 'listening_map:' + exactItemKey });
+      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: mission.analysis || null, pickedPin: pinId, title: okHeadline(c, dealRes, ''), bodyHtml: Engine.escapeHtml(mission.explanation) + '<br><span class="muted-note">路径关键词：' + Engine.escapeHtml(mission.keywords) + '</span>' };
     } else {
       const hit = applyEnemyCounter(1);
       Engine.recordMistake({ mode: 'listening_map', itemId: exactItemKey, parentId: c.item.id, subIndex: c.subIndex, label: c.item.title + ' · ' + mission.target, trap: '方位定位', correctAnswer: '坐标 ' + mission.correctPin, userAnswer: '坐标 ' + pinId });
       c.feedback = { ok: false, attemptId: eloRes.attemptId, mode: c.mode, selectedErrorTag: '', eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: mission.analysis || null, pickedPin: pinId, title: badHeadline(c, hit), bodyHtml: '正确坐标：<strong>' + mission.correctPin + '</strong>。' + Engine.escapeHtml(mission.explanation), autopsyContext: { modeLabel: '雅思听力地图题', prompt: mission.target + ' | ' + mission.spoken, userAnswer: pinId, correctAnswer: mission.correctPin, note: mission.explanation } };
     }
+    notifyDailyResolution(c, ok, 'listening_map:' + exactItemKey, dealRes);
     renderCombatBody();
   }
 
@@ -1286,13 +1454,14 @@
       paraText = task.stemTerm + ' ↔ ' + task.passageTerm;
     }
 
+    let dealRes = null;
     if (ok) {
-      const res = dealDamageToEnemy(20, { isCrit: !eloRes.overtime && !c.usedHintThisRound, itemId: exactItemKey });
+      dealRes = dealDamageToEnemy(20, { isCrit: !eloRes.overtime && !c.usedHintThisRound, itemId: exactItemKey, itemKey: 'reading_summary:' + exactItemKey });
       c.feedback = {
         ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes),
         pickedIndex: pickedIndex, pickedWord: pickedWord,
         sourceTag: item.sourceTag, bookNum: item.bookNum, analysis: task.analysis || null,
-        title: okHeadline(c, res, ''),
+        title: okHeadline(c, dealRes, ''),
         bodyHtml: '定位 <strong>[' + Engine.escapeHtml(task.evidencePara || 'A') + '] 段</strong> · 答案 <strong>' + Engine.escapeHtml(correctLabel) + '</strong>。<br>' + Engine.escapeHtml(task.explanation),
         paraphraseText: paraText
       };
@@ -1323,6 +1492,7 @@
         }
       };
     }
+    notifyDailyResolution(c, ok, 'reading_summary:' + exactItemKey, dealRes);
     renderCombatBody();
   }
 
@@ -1343,15 +1513,17 @@
     });
     let paraText = '';
     if (claim.stemTerm && claim.passageTerm && claim.verdict !== 'NOT GIVEN') { Engine.recordParaphrase(claim.stemTerm, claim.passageTerm, c.item.topic); paraText = claim.stemTerm + ' ↔ ' + claim.passageTerm; }
+    let dealRes = null;
     if (ok) {
       const evidenceHit = Boolean(claim.evidenceIdx && c.pinnedSentenceIdx === claim.evidenceIdx);
-      const res = dealDamageToEnemy(20, { isCrit: evidenceHit, itemId: exactItemKey });
-      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: claim.analysis || null, title: okHeadline(c, res, evidenceHit ? '举证暴击' : ''), bodyHtml: '结论：<strong>' + claim.verdict + '</strong>。' + Engine.escapeHtml(claim.explanation), paraphraseText: paraText };
+      dealRes = dealDamageToEnemy(20, { isCrit: evidenceHit, itemId: exactItemKey, itemKey: 'reading_tfng:' + exactItemKey });
+      c.feedback = { ok: true, attemptId: eloRes.attemptId, mode: c.mode, eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: claim.analysis || null, title: okHeadline(c, dealRes, evidenceHit ? '举证暴击' : ''), bodyHtml: '结论：<strong>' + claim.verdict + '</strong>。' + Engine.escapeHtml(claim.explanation), paraphraseText: paraText };
     } else {
       const hit = applyEnemyCounter(1);
       Engine.recordMistake({ mode: 'reading_tfng', itemId: exactItemKey, parentId: c.item.id, subIndex: c.subIndex, itemSnapshot: c.item.isAiGenerated ? c.item : null, label: c.item.title + ' (#' + (c.subIndex + 1) + ')', trap: 'T/F/NG 判真失误', correctAnswer: claim.verdict, userAnswer: verdict, paraphrase: claim.verdict !== 'NOT GIVEN' ? { stem: claim.stemTerm, match: claim.passageTerm } : null });
       c.feedback = { ok: false, attemptId: eloRes.attemptId, mode: c.mode, selectedErrorTag: '', eloHtml: UI.buildEloMetricHtml(eloRes), sourceTag: c.item.sourceTag, bookNum: c.item.bookNum, analysis: claim.analysis || null, title: badHeadline(c, hit), bodyHtml: '正确答案：<strong>' + claim.verdict + '</strong>' + (claim.evidenceIdx ? '（见第 [' + claim.evidenceIdx + '] 句）' : '') + '。' + Engine.escapeHtml(claim.explanation), paraphraseText: paraText, autopsyContext: { modeLabel: '雅思阅读 T/F/NG', prompt: claim.statement, userAnswer: verdict, correctAnswer: claim.verdict, note: claim.explanation } };
     }
+    notifyDailyResolution(c, ok, 'reading_tfng:' + exactItemKey, dealRes);
     renderCombatBody();
   }
 
@@ -1407,12 +1579,12 @@
     }
     const nemId = cleanSweep ? c.item.id : null;
     const res = (c.isQuickPractice || c.enemy.hp > 0)
-      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId })
+      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId, itemKey: 'reading_synonym:' + c.item.id })
       : (nemId ? (function () {
           const nem = Engine.progressNemesis(c.mode, nemId);
           if (nem.wasNemesis) UI.showToast(nem.sealed ? '旧错题连续答对 3 次，已移出错题本！' : ('旧错题复习成功！还差 ' + nem.remaining + ' 次'));
-          return { dmg: 0, extraNote: '' };
-        })() : { dmg: 0, extraNote: '' });
+          return { dmg: 0, xpGain: 0, countsForDaily: true, extraNote: '' };
+        })() : { dmg: 0, xpGain: 0, countsForDaily: true, extraNote: '' });
 
     const titleText = cleanSweep
       ? okHeadline(c, res, '全组零失误')
@@ -1433,6 +1605,7 @@
       title: titleText,
       bodyHtml: bodyText
     };
+    notifyDailyResolution(c, cleanSweep || !allMatched, 'reading_synonym:' + c.item.id, res);
     renderCombatBody();
   }
 
@@ -1449,12 +1622,46 @@
     }
   }
 
+  function selectErrorTagForFeedback(tid) {
+    const c = state.combat;
+    if (!c || !c.feedback || !c.feedback.attemptId) return false;
+    const tag = Engine.tagAttemptError(c.feedback.attemptId, tid);
+    if (!tag) return false;
+    Sound.SFX.click();
+    c.feedback.selectedErrorTag = tag.id;
+    const keys = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const chips = document.querySelectorAll('[data-error-tag]');
+    chips.forEach(function (b, idx) {
+      const act = b.getAttribute('data-error-tag') === tag.id;
+      b.classList.toggle('active', act);
+      const tDef = Engine.getErrorTagById(b.getAttribute('data-error-tag'));
+      b.textContent = (act ? '✓ ' : ('[' + (keys[idx] || '') + '] ')) + (tDef ? tDef.label : b.textContent);
+    });
+    if ($('errorTagStatus')) $('errorTagStatus').textContent = '✓ 已记录「' + tag.label + '」，将自动调整明日任务流配比';
+    const box = document.querySelector('.error-tag-box');
+    if (box) box.classList.remove('is-required');
+    const nextBtn = $('nextTurnBtn');
+    if (nextBtn) {
+      nextBtn.disabled = false;
+      const origLbl = nextBtn.getAttribute('data-next-label');
+      if (origLbl) nextBtn.textContent = origLbl;
+    }
+    return true;
+  }
+
   function handleCombatKeydown(e) {
-    if (state.view !== 'combat' || !state.combat) return;
+    if ((state.view !== 'combat' && state.view !== 'daily') || !state.combat) return;
     if (document.querySelector('dialog[open]')) return;
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     const c = state.combat;
+    if (c.turnResolved && c.feedback && !c.feedback.ok && c.feedback.attemptId) {
+      const kIdx = ['a', 'b', 'c', 'd', 'e', 'f'].indexOf(String(e.key || '').toLowerCase());
+      if (kIdx >= 0) {
+        const causes = Engine.getErrorTagsForMode(c.feedback.mode || c.mode);
+        if (causes[kIdx]) { e.preventDefault(); selectErrorTagForFeedback(causes[kIdx].id); return; }
+      }
+    }
     if (e.key === 'Enter' && c.turnResolved) { e.preventDefault(); handleCombatAdvance(); return; }
     if (!c.turnResolved && !c.loadingAi) {
       if (c.mode === 'reading_tfng') { if (e.key === '1') submitTfng('TRUE'); else if (e.key === '2') submitTfng('FALSE'); else if (e.key === '3') submitTfng('NOT GIVEN'); }
@@ -1472,6 +1679,7 @@
   UI.cancelPendingAi = cancelPendingAi;
   UI.startCombat = startCombat;
   UI.startQuickPracticeView = startQuickPracticeView;
+  UI.mountDailyCombatQuestion = mountDailyCombatQuestion;
   UI.handleCombatVictory = handleCombatVictory;
   UI.finishRun = finishRun;
   UI.syncArena = syncArena;

@@ -1,0 +1,646 @@
+(function (global) {
+  'use strict';
+
+  const UI = global.SpireUI;
+  const Sound = global.SpireSound;
+  const Engine = global.SpireEngine;
+  const Writing = global.SpireWriting;
+  const Discipline = global.SpireDiscipline;
+  if (!UI || !Writing) return;
+
+  const $ = UI.$;
+  const state = UI.state;
+
+  let studioTab = 'studio'; // 'studio' | 'history'
+  let writingTimerId = null;
+  let draftSaveDebounce = null;
+  let gradingInFlight = false;
+  let gradingAbort = null;
+  let activeMount = { container: null, fromDaily: false, dailyPlan: null, dailySeg: null };
+
+  function formatMmSs(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function stopWritingTimers() {
+    if (writingTimerId) { clearInterval(writingTimerId); writingTimerId = null; }
+    if (draftSaveDebounce) { clearTimeout(draftSaveDebounce); draftSaveDebounce = null; }
+    if (gradingAbort) { try { gradingAbort.abort(); } catch (e) {} gradingAbort = null; }
+    gradingInFlight = false;
+  }
+
+  function startWritingClock() {
+    if (writingTimerId) { clearInterval(writingTimerId); writingTimerId = null; }
+    writingTimerId = setInterval(function () {
+      if (state.view !== 'writing' && state.view !== 'daily') { stopWritingTimers(); return; }
+      if (document.hidden || document.querySelector('dialog[open]')) return;
+      const st = Writing.loadStore();
+      const d = st.activeDraft;
+      if (!d || (d.phase !== 'draft' && d.phase !== 'rewrite')) return;
+      const nextElapsed = (d.elapsedSec || 0) + 1;
+      const rem = Math.max(0, (d.timeLimitSec || 2400) - nextElapsed);
+      if ($('writingClockVal')) {
+        $('writingClockVal').textContent = formatMmSs(rem);
+        const badge = $('writingClockVal').closest('.exam-clock-badge');
+        if (badge) badge.classList.toggle('urgent', rem <= 180);
+      }
+      if (nextElapsed % 5 === 0 || rem === 0) {
+        Writing.updateActiveDraft({ elapsedSec: nextElapsed });
+      }
+      if (rem === 0 && nextElapsed === (d.timeLimitSec || 2400)) {
+        Sound.SFX.alert();
+        UI.showToast('限时已到！请收束尾句并点击提交批改，切勿超时恋战。');
+      }
+    }, 1000);
+  }
+
+  /* ==================== Native High-DPI Canvas Writing Band Curve ==================== */
+  function drawWritingCurve(canvas, points) {
+    if (!canvas) return;
+    const W = 680;
+    const H = 220;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    canvas.style.width = '100%';
+    canvas.style.height = 'auto';
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    const pad = { top: 22, right: 24, bottom: 34, left: 46 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const yOf = function (band) {
+      const clamped = Math.max(4.0, Math.min(8.5, Number(band) || 5.0));
+      return pad.top + (1 - (clamped - 4.0) / 4.5) * plotH;
+    };
+
+    // Grid lines (4.5, 5.5, 6.5 Target, 7.5, 8.5)
+    [4.5, 5.5, 6.5, 7.5, 8.5].forEach(function (b) {
+      const y = yOf(b);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.strokeStyle = b === 6.5 ? 'rgba(20, 143, 119, 0.55)' : 'rgba(20, 82, 74, 0.12)';
+      ctx.lineWidth = b === 6.5 ? 1.4 : 1;
+      ctx.setLineDash(b === 6.5 ? [5, 4] : []);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '600 10.5px "Segoe UI", sans-serif';
+      ctx.fillStyle = b === 6.5 ? '#0f7662' : '#536f69';
+      ctx.textAlign = 'right';
+      ctx.fillText(b === 6.5 ? '6.5 目标' : b.toFixed(1), pad.left - 7, y + 4);
+    });
+
+    if (!points || !points.length) {
+      ctx.textAlign = 'center';
+      ctx.font = '600 12.5px "Microsoft YaHei UI", sans-serif';
+      ctx.fillStyle = '#6c8781';
+      ctx.fillText('完成首篇「初稿 + 强制重写」后，此处自动绘出你的写作 Band 飞升曲线', pad.left + plotW / 2, pad.top + plotH / 2);
+      return;
+    }
+
+    const xOf = function (idx) {
+      if (points.length === 1) return pad.left + plotW / 2;
+      return pad.left + (idx / (points.length - 1)) * plotW;
+    };
+
+    // Area fill under curve
+    ctx.beginPath();
+    points.forEach(function (pt, i) {
+      const x = xOf(i), y = yOf(pt.band);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.lineTo(xOf(points.length - 1), pad.top + plotH);
+    ctx.lineTo(xOf(0), pad.top + plotH);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+    grad.addColorStop(0, 'rgba(20, 143, 119, 0.22)');
+    grad.addColorStop(1, 'rgba(20, 143, 119, 0.01)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Line stroke
+    ctx.beginPath();
+    points.forEach(function (pt, i) {
+      const x = xOf(i), y = yOf(pt.band);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = '#148f77';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Vertices: v1 in sky blue, v2 rewrite in deep jade
+    points.forEach(function (pt, i) {
+      const x = xOf(i), y = yOf(pt.band);
+      ctx.beginPath();
+      ctx.arc(x, y, pt.version >= 2 ? 5.2 : 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = pt.version >= 2 ? '#148f77' : '#2383b8';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = '700 10px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#17302c';
+      ctx.fillText(pt.band.toFixed(1), x, y - 9);
+
+      if (points.length <= 12 || i === 0 || i === points.length - 1 || i % 2 === 0) {
+        ctx.font = '600 9.5px "Segoe UI", sans-serif';
+        ctx.fillStyle = '#536f69';
+        ctx.fillText((pt.date ? pt.date.slice(5) : '') + ' v' + pt.version, x, pad.top + plotH + 17);
+      }
+    });
+  }
+
+  /* ==================== Public Entry Points ==================== */
+  function openWritingStudio(replaceHistory, opts) {
+    const o = opts || {};
+    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
+    if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
+    if (global.SpireExamView && global.SpireExamView.stopExamTimer) global.SpireExamView.stopExamTimer();
+    Sound.stopSpeech(); UI.stopWaveAnim(); UI.stopRoundTimer();
+    if (global.SpireArena) global.SpireArena.detach();
+    stopWritingTimers();
+
+    state.view = 'writing';
+    state.combat = null;
+    studioTab = o.tab === 'history' ? 'history' : 'studio';
+    UI.updateTopHud();
+    if (UI.syncRoute) UI.syncRoute({ key: 'writing', view: 'writing', hash: '#writing' }, Boolean(replaceHistory));
+
+    Writing.getOrCreateDraft({ taskType: o.taskType, promptId: o.promptId, fromDaily: false, forceNew: Boolean(o.forceNew) });
+    activeMount = { container: $('stage'), fromDaily: false, dailyPlan: null, dailySeg: null };
+    renderStudio();
+    startWritingClock();
+  }
+
+  // Embedded directly inside Daily Focus Mode Segment 4 (zero extra navigation!)
+  function mountDailyWriting(containerEl, plan, seg) {
+    stopWritingTimers();
+    studioTab = 'studio';
+    const wantType = (seg && seg.promptId && seg.promptId.indexOf('t1_') === 0) ? 'task1' : 'task2';
+    Writing.getOrCreateDraft({
+      date: plan ? plan.date : undefined,
+      taskType: wantType,
+      promptId: seg && seg.promptId ? seg.promptId : undefined,
+      fromDaily: true
+    });
+    activeMount = { container: containerEl, fromDaily: true, dailyPlan: plan, dailySeg: seg };
+    renderStudio();
+    startWritingClock();
+  }
+
+  /* ==================== Render Templates ==================== */
+  function buildDataTableHtml(table) {
+    if (!table || !Array.isArray(table.headers) || !Array.isArray(table.rows)) return '';
+    return '<div class="writing-table-wrap"><table class="codex-table writing-data-table"><thead><tr>' +
+      table.headers.map(function (h) { return '<th>' + Engine.escapeHtml(h) + '</th>'; }).join('') +
+      '</tr></thead><tbody>' +
+      table.rows.map(function (row) {
+        return '<tr>' + row.map(function (cell, idx) {
+          return idx === 0 ? ('<td><strong>' + Engine.escapeHtml(cell) + '</strong></td>') : ('<td>' + Engine.escapeHtml(cell) + '</td>');
+        }).join('') + '</tr>';
+      }).join('') +
+      '</tbody></table></div>';
+  }
+
+  function buildScorecardHtml(fb, taskType, labelPrefix) {
+    if (!fb) return '';
+    const trName = taskType === 'task1' ? '任务完成 (TA)' : '任务回应 (TR)';
+    const srcNote = fb.source === 'ai' ? 'AI 考官四项精批' : '本地规则初诊（配置右上角 AI 可启用深度考官精批）';
+    const editsHtml = (fb.sentenceEdits && fb.sentenceEdits.length)
+      ? '<div class="writing-edits-list">' + fb.sentenceEdits.map(function (ed, idx) {
+          return '<div class="writing-edit-item">' +
+            '<div class="writing-edit-head"><strong>第 ' + (idx + 1) + ' 处修订</strong><span class="writing-cat-tag">' + Engine.escapeHtml(ed.category) + '</span></div>' +
+            '<div class="writing-edit-orig"><span>原句：</span>' + Engine.escapeHtml(ed.original) + '</div>' +
+            '<div class="writing-edit-rev"><span>建议：</span>' + Engine.escapeHtml(ed.revised) + '</div>' +
+            '<div class="writing-edit-reason">修改理由：' + Engine.escapeHtml(ed.reason) + '</div>' +
+          '</div>';
+        }).join('') + '</div>'
+      : '';
+
+    return '<div class="writing-feedback-block">' +
+      '<div class="writing-fb-top">' +
+        '<div><strong>' + Engine.escapeHtml(labelPrefix || '官方四项评估结果') + '</strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(srcNote) + '</span></div>' +
+        '<div class="writing-overall-pill">预估总分 Band <strong>' + fb.overallBand.toFixed(1) + '</strong></div>' +
+      '</div>' +
+      '<div class="writing-4grid">' +
+        '<div class="writing-crit-box"><span>' + trName + '</span><strong>' + fb.scores.TR.toFixed(1) + '</strong></div>' +
+        '<div class="writing-crit-box"><span>连贯衔接 (CC)</span><strong>' + fb.scores.CC.toFixed(1) + '</strong></div>' +
+        '<div class="writing-crit-box"><span>词汇资源 (LR)</span><strong>' + fb.scores.LR.toFixed(1) + '</strong></div>' +
+        '<div class="writing-crit-box"><span>语法多样性与准确性 (GRA)</span><strong>' + fb.scores.GRA.toFixed(1) + '</strong></div>' +
+      '</div>' +
+      '<div class="daily-encourage-note" style="margin-top:10px;">' + Engine.escapeHtml(fb.summary) + '</div>' +
+      (fb.problemParagraphTip ? '<div class="writing-tip-banner"><strong>重修核心指引：</strong>' + Engine.escapeHtml(fb.problemParagraphTip) + '</div>' : '') +
+      (editsHtml ? ('<h3 style="margin:14px 0 8px;">逐句改错与修改理由</h3>' + editsHtml) : '') +
+    '</div>';
+  }
+
+  function buildStudioBodyHtml(draft, promptObj) {
+    const remSec = Math.max(0, (draft.timeLimitSec || promptObj.timeLimitSec) - (draft.elapsedSec || 0));
+    const isTask1 = draft.taskType === 'task1';
+    const minDraftWords = isTask1 ? 60 : 80;
+    const targetWords = promptObj.minWords || (isTask1 ? 150 : 250);
+    const v1Words = Writing.countWords(draft.v1Text);
+    const v2Words = Writing.countWords(draft.v2Text);
+
+    const phaseSteps = [
+      { id: 'draft', label: '1. 限时初稿' },
+      { id: 'feedback', label: '2. 四项批改与逐句改错' },
+      { id: 'rewrite', label: '3. 强制重写升级' },
+      { id: 'done', label: '4. 炼丹成卷' }
+    ];
+    const pIdx = phaseSteps.findIndex(function (s) { return s.id === draft.phase; });
+    const stepperHtml = '<div class="writing-stepper">' + phaseSteps.map(function (s, i) {
+      const cls = 'writing-step-node' + (i < pIdx ? ' done' : (i === pIdx ? ' active' : ''));
+      return '<span class="' + cls + '">' + Engine.escapeHtml(s.label) + '</span>';
+    }).join('') + '</div>';
+
+    // Standalone Task 1 / Task 2 selector only before grading starts
+    let selectorHtml = '';
+    if (!activeMount.fromDaily && draft.phase === 'draft') {
+      const pool = Writing.getPromptsByType(draft.taskType);
+      const opts = pool.map(function (p) {
+        return '<option value="' + Engine.escapeHtml(p.id) + '"' + (p.id === promptObj.id ? ' selected' : '') + '>' + Engine.escapeHtml(p.topic + ' · ' + p.title.replace(/^IELTS Writing Task [12] · /, '')) + '</option>';
+      }).join('');
+      selectorHtml =
+        '<div class="writing-toolbar-row">' +
+          '<div class="segmented">' +
+            '<button type="button" class="seg-tab' + (isTask1 ? ' active' : '') + '" data-wr-type="task1">Task 1 小作文（20 分钟）</button>' +
+            '<button type="button" class="seg-tab' + (!isTask1 ? ' active' : '') + '" data-wr-type="task2">Task 2 大作文（40 分钟）</button>' +
+          '</div>' +
+          '<select id="writingPromptSelect" class="text-input writing-prompt-select" aria-label="选择写作题目">' + opts + '</select>' +
+        '</div>';
+    }
+
+    const headerBarHtml =
+      '<div class="encounter-head">' +
+        '<h2>' + Engine.escapeHtml(promptObj.title) + '</h2>' +
+        '<div class="encounter-meta-right">' +
+          '<span class="exam-clock-badge' + (remSec <= 180 ? ' urgent' : '') + '">限时剩余 <strong id="writingClockVal">' + formatMmSs(remSec) + '</strong></span>' +
+          '<span class="muted-note" id="writingAutosaveState">草稿自动保存</span>' +
+        '</div>' +
+      '</div>';
+
+    const promptCardHtml =
+      '<div class="output-prompt-box">' + Engine.escapeHtml(promptObj.prompt).replace(/\n/g, '<br>') + '</div>' +
+      buildDataTableHtml(promptObj.dataTable) +
+      '<div class="output-tip-line">6.5 分冲刺心法：' + Engine.escapeHtml(promptObj.targetBandTip) + '</div>';
+
+    if (draft.phase === 'draft') {
+      const apiReady = UI.isAiReady && UI.isAiReady();
+      return stepperHtml + selectorHtml +
+        '<section class="encounter-desk">' +
+          headerBarHtml + promptCardHtml +
+          '<div class="field-group" style="margin-top:14px;">' +
+            '<div class="output-textarea-head">' +
+              '<label class="field-label" for="writingV1Textarea">限时初稿（v1 · 自动保存，关闭重开不丢进度）</label>' +
+              '<span class="muted-note" id="writingV1Count">当前词数：<strong>' + v1Words + '</strong> / 建议目标 ' + targetWords + ' 词（至少 ' + minDraftWords + ' 词提交批改）</span>' +
+            '</div>' +
+            '<textarea id="writingV1Textarea" class="text-input output-textarea" rows="11" placeholder="' + (isTask1 ? '建议四段：1. 改写题干 2. 核心趋势 Overview 3. 分组细节对比段A 4. 分组细节对比段B…' : '建议四段：1. 引言亮明立场 2. 主体段一（主题句+因果+例子） 3. 主体段二（让步/反面论证） 4. 结论重申…') + '">' + Engine.escapeHtml(draft.v1Text) + '</textarea>' +
+          '</div>' +
+          '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;align-items:center;">' +
+            (!apiReady ? '<button type="button" class="ghost-btn" id="writingConfigAiBtn">配置 AI 考官批改接口</button>' : '') +
+            '<button type="button" class="primary-btn" id="submitV1Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在按官方四项标准精批…' : (apiReady ? '提交初稿 · AI 官方四项打分与逐句改错' : '提交初稿 · 四项打分与逐句精诊')) + '</button>' +
+          '</div>' +
+        '</section>';
+    }
+
+    if (draft.phase === 'feedback' && draft.v1Feedback) {
+      return stepperHtml +
+        '<section class="encounter-desk">' +
+          headerBarHtml +
+          buildScorecardHtml(draft.v1Feedback, draft.taskType, '初稿（v1）官方四项精批') +
+          '<div class="writing-mandatory-banner">' +
+            '<strong>强制重写关卡：</strong>看完逐句改错后，必须重写同一篇（或集中重写问题段落），让修改真正进入肌肉记忆，方算完成今日写作任务！' +
+          '</div>' +
+          '<div class="output-actions-row">' +
+            '<button type="button" class="primary-btn" id="enterRewriteBtn">对照逐句批改，开始强制重写 →</button>' +
+          '</div>' +
+        '</section>';
+    }
+
+    if (draft.phase === 'rewrite' && draft.v1Feedback) {
+      const revStats = Writing.computeRevisionStats(draft.v1Text, draft.v2Text);
+      const minRew = isTask1 ? 75 : 95;
+      const editCardsHtml = (draft.v1Feedback.sentenceEdits || []).map(function (ed, idx) {
+        return '<div class="writing-edit-item compact">' +
+          '<div class="writing-edit-head"><strong>#' + (idx + 1) + '</strong><span class="writing-cat-tag">' + Engine.escapeHtml(ed.category) + '</span></div>' +
+          '<div class="writing-edit-orig">' + Engine.escapeHtml(ed.original) + '</div>' +
+          '<div class="writing-edit-rev">→ ' + Engine.escapeHtml(ed.revised) + '</div>' +
+          '<div class="writing-edit-reason">' + Engine.escapeHtml(ed.reason) + '</div>' +
+        '</div>';
+      }).join('');
+
+      return stepperHtml +
+        '<section class="encounter-desk">' +
+          headerBarHtml +
+          '<div class="writing-rewrite-grid">' +
+            '<aside class="writing-ref-pane">' +
+              '<h3>初稿批改对照（v1 · Band ' + draft.v1Feedback.overallBand.toFixed(1) + '）</h3>' +
+              '<p class="muted-note" style="margin:0 0 10px;">' + Engine.escapeHtml(draft.v1Feedback.problemParagraphTip) + '</p>' +
+              editCardsHtml +
+            '</aside>' +
+            '<div class="writing-editor-pane">' +
+              '<div class="output-textarea-head">' +
+                '<label class="field-label" for="writingV2Textarea">强制重修稿（v2 · 改写问题句与问题段落）</label>' +
+                '<span class="muted-note" id="writingV2Stats">词数 <strong>' + v2Words + '</strong>（≥' + minRew + '）· 已实质改动 <strong>' + revStats.changedWords + '</strong> 词</span>' +
+              '</div>' +
+              '<textarea id="writingV2Textarea" class="text-input output-textarea" rows="13" placeholder="已为你载入初稿便于直接修改，请对照左侧逐句批改认真重写问题句与问题段落…">' + Engine.escapeHtml(draft.v2Text) + '</textarea>' +
+              '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
+                '<button type="button" class="ghost-btn" id="backToFeedbackBtn">← 回看完整批改</button>' +
+                '<button type="button" class="primary-btn" id="submitV2Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在复评重修稿…' : (activeMount.fromDaily ? '提交重修稿 · 完成今日写作并打卡 ✓' : '提交重修稿 · 复评并记入成长曲线 ✓')) + '</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</section>';
+    }
+
+    // phase === 'done'
+    const v1B = draft.v1Feedback ? draft.v1Feedback.overallBand : 5.5;
+    const v2B = draft.v2Feedback ? draft.v2Feedback.overallBand : v1B;
+    const diff = Number((v2B - v1B).toFixed(1));
+    const diffText = diff > 0 ? ('+' + diff.toFixed(1) + ' Band 突破！') : (diff === 0 ? '稳步夯实基本功' : '已沉淀错句经验');
+    return stepperHtml +
+      '<section class="encounter-desk">' +
+        '<div class="encounter-head"><h2>文试重修成卷 · ' + Engine.escapeHtml(promptObj.topic) + '</h2><span class="writing-overall-pill">v1 ' + v1B.toFixed(1) + ' → v2 <strong>' + v2B.toFixed(1) + '</strong>（' + diffText + '）</span></div>' +
+        buildScorecardHtml(draft.v2Feedback, draft.taskType, '重修稿（v2）复评结果') +
+        '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
+          (!activeMount.fromDaily ? '<button type="button" class="ghost-btn" id="writingViewHistoryBtn">查看历次版本与分数曲线</button>' : '') +
+          (!activeMount.fromDaily ? '<button type="button" class="primary-btn" id="writingStartNewBtn">开启下一篇限时写作 →</button>' : '<button type="button" class="primary-btn" id="writingToDailyReportBtn">查看今日修行战报 →</button>') +
+        '</div>' +
+      '</section>';
+  }
+
+  function buildHistoryHtml() {
+    const summary = Writing.getSummary();
+    const listHtml = summary.essays.length
+      ? summary.essays.map(function (es) {
+          const v1 = es.versions[0];
+          const v2 = es.versions[es.versions.length - 1];
+          const deltaStr = es.improvedDelta > 0 ? ('+' + es.improvedDelta.toFixed(1)) : es.improvedDelta.toFixed(1);
+          return '<details class="writing-history-item">' +
+            '<summary class="writing-history-sum">' +
+              '<div><strong>' + Engine.escapeHtml(es.promptTitle) + '</strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(es.date) + ' · ' + (es.taskType === 'task1' ? 'Task 1' : 'Task 2') + '</span></div>' +
+              '<span class="writing-hist-band">v1 <strong>' + v1.band.toFixed(1) + '</strong> → v2 <strong>' + v2.band.toFixed(1) + '</strong>（' + deltaStr + '）</span>' +
+            '</summary>' +
+            '<div class="writing-compare-grid">' +
+              '<div class="writing-ver-box"><h4>初稿 v1（' + v1.wordCount + ' 词 · Band ' + v1.band.toFixed(1) + '）</h4><p>' + Engine.escapeHtml(v1.text).replace(/\n/g, '<br>') + '</p></div>' +
+              '<div class="writing-ver-box"><h4>重修稿 v2（' + v2.wordCount + ' 词 · Band ' + v2.band.toFixed(1) + '）</h4><p>' + Engine.escapeHtml(v2.text).replace(/\n/g, '<br>') + '</p></div>' +
+            '</div>' +
+          '</details>';
+        }).join('')
+      : '<p class="muted-note">尚无已完成重修的作文归档。完成任意一篇「限时初稿 → 批改 → 强制重写」后，将在此保存全部版本对比与分数飞升曲线。</p>';
+
+    return '<section class="encounter-desk">' +
+      '<div class="encounter-head"><h2>写作历次版本与分数曲线</h2><span class="muted-note">共完成 ' + summary.totalEssays + ' 篇重修' + (summary.latestBand ? (' · 最新预估 Band ' + summary.latestBand.toFixed(1)) : '') + '</span></div>' +
+      '<canvas id="writingCurveCanvas" class="writing-curve-canvas" aria-label="雅思写作历次 Band 分数曲线"></canvas>' +
+      '<div class="writing-history-list">' + listHtml + '</div>' +
+    '</section>';
+  }
+
+  function renderStudio() {
+    const host = activeMount.container;
+    if (!host) return;
+    const draft = Writing.getOrCreateDraft({ fromDaily: activeMount.fromDaily });
+    const promptObj = Writing.getPromptById(draft.promptId, draft.taskType, draft.date);
+
+    if (activeMount.fromDaily) {
+      host.innerHTML = buildStudioBodyHtml(draft, promptObj);
+      bindStudioEvents(draft, promptObj);
+      return;
+    }
+
+    const summary = Writing.getSummary();
+    host.innerHTML =
+      '<div class="focus-stage-shell">' +
+        '<section class="vocab-header-card" style="margin-bottom:16px;">' +
+          '<div class="vocab-header-top">' +
+            '<div>' +
+              '<h1 class="vocab-title">丹青文试 · 雅思限时写作与强制重修</h1>' +
+              '<p class="vocab-lead">Task 1（20 分钟）与 Task 2（40 分钟）限时动笔 → 官方四项标准打分与逐句改错 → 强制重写问题段，沉淀历次版本与 Band 飞升曲线。</p>' +
+            '</div>' +
+            '<div class="segmented">' +
+              '<button type="button" class="seg-tab' + (studioTab === 'studio' ? ' active' : '') + '" data-wr-tab="studio">限时写作台</button>' +
+              '<button type="button" class="seg-tab' + (studioTab === 'history' ? ' active' : '') + '" data-wr-tab="history">版本与分数曲线 (' + summary.totalEssays + ')</button>' +
+            '</div>' +
+          '</div>' +
+        '</section>' +
+        (studioTab === 'history' ? buildHistoryHtml() : buildStudioBodyHtml(draft, promptObj)) +
+      '</div>';
+
+    host.querySelectorAll('[data-wr-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        Sound.SFX.click();
+        studioTab = btn.getAttribute('data-wr-tab');
+        renderStudio();
+      });
+    });
+
+    if (studioTab === 'history') {
+      requestAnimationFrame(function () {
+        drawWritingCurve($('writingCurveCanvas'), Writing.getScoreCurve());
+      });
+    } else {
+      bindStudioEvents(draft, promptObj);
+    }
+  }
+
+  function bindStudioEvents(draft, promptObj) {
+    document.querySelectorAll('[data-wr-type]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const nextType = btn.getAttribute('data-wr-type');
+        if (nextType === draft.taskType) return;
+        Sound.SFX.click();
+        Writing.getOrCreateDraft({ taskType: nextType, forceNew: true, fromDaily: false });
+        renderStudio();
+      });
+    });
+
+    if ($('writingPromptSelect')) {
+      $('writingPromptSelect').addEventListener('change', function () {
+        Writing.getOrCreateDraft({ taskType: draft.taskType, promptId: $('writingPromptSelect').value, forceNew: true, fromDaily: false });
+        renderStudio();
+      });
+    }
+
+    if ($('writingConfigAiBtn') && UI.openApiDialog) {
+      $('writingConfigAiBtn').addEventListener('click', function () { UI.openApiDialog(); });
+    }
+
+    const v1Ta = $('writingV1Textarea');
+    if (v1Ta) {
+      v1Ta.addEventListener('input', function () {
+        const wc = Writing.countWords(v1Ta.value);
+        const minDraft = draft.taskType === 'task1' ? 60 : 80;
+        const target = promptObj.minWords || (draft.taskType === 'task1' ? 150 : 250);
+        if ($('writingV1Count')) $('writingV1Count').innerHTML = '当前词数：<strong>' + wc + '</strong> / 建议目标 ' + target + ' 词（至少 ' + minDraft + ' 词提交批改）';
+        if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '保存中…';
+        if (draftSaveDebounce) clearTimeout(draftSaveDebounce);
+        draftSaveDebounce = setTimeout(function () {
+          Writing.updateActiveDraft({ v1Text: v1Ta.value });
+          if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '已自动保存 ✓';
+        }, 400);
+      });
+    }
+
+    if ($('submitV1Btn')) {
+      $('submitV1Btn').addEventListener('click', async function () {
+        if (gradingInFlight) return;
+        const text = v1Ta ? v1Ta.value.trim() : (draft.v1Text || '').trim();
+        const minW = draft.taskType === 'task1' ? 60 : 80;
+        const wc = Writing.countWords(text);
+        if (wc < minW) {
+          UI.showToast('初稿请至少写出 ' + minW + ' 词（当前 ' + wc + ' 词），完整成段后再提交精批。');
+          return;
+        }
+        Writing.updateActiveDraft({ v1Text: text });
+        gradingInFlight = true;
+        renderStudio();
+        const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        gradingAbort = ac;
+        try {
+          const fb = await Writing.gradeEssay(draft.taskType, promptObj, text, false, null, ac ? ac.signal : undefined);
+          gradingInFlight = false;
+          gradingAbort = null;
+          Writing.updateActiveDraft({ v1Text: text, v1Feedback: fb, phase: 'feedback' });
+          Sound.SFX.hit(3);
+          renderStudio();
+        } catch (err) {
+          gradingInFlight = false;
+          gradingAbort = null;
+          if (!err || err.name !== 'AbortError') UI.showToast('批改失败：' + (err && err.message ? err.message : '请重试'));
+          renderStudio();
+        }
+      });
+    }
+
+    if ($('enterRewriteBtn')) {
+      $('enterRewriteBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        const cur = Writing.loadStore().activeDraft || draft;
+        const seedV2 = cur.v2Text && cur.v2Text.trim() ? cur.v2Text : cur.v1Text;
+        Writing.updateActiveDraft({ phase: 'rewrite', v2Text: seedV2 });
+        renderStudio();
+      });
+    }
+
+    if ($('backToFeedbackBtn')) {
+      $('backToFeedbackBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        Writing.updateActiveDraft({ phase: 'feedback' });
+        renderStudio();
+      });
+    }
+
+    const v2Ta = $('writingV2Textarea');
+    if (v2Ta) {
+      v2Ta.addEventListener('input', function () {
+        const st = Writing.computeRevisionStats(draft.v1Text, v2Ta.value);
+        const minRew = draft.taskType === 'task1' ? 75 : 95;
+        if ($('writingV2Stats')) $('writingV2Stats').innerHTML = '词数 <strong>' + st.wordCountV2 + '</strong>（≥' + minRew + '）· 已实质改动 <strong>' + st.changedWords + '</strong> 词';
+        if (draftSaveDebounce) clearTimeout(draftSaveDebounce);
+        draftSaveDebounce = setTimeout(function () {
+          Writing.updateActiveDraft({ v2Text: v2Ta.value });
+          if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '重修稿已自动保存 ✓';
+        }, 400);
+      });
+    }
+
+    if ($('submitV2Btn')) {
+      $('submitV2Btn').addEventListener('click', async function () {
+        if (gradingInFlight) return;
+        const cur = Writing.loadStore().activeDraft || draft;
+        const textV2 = v2Ta ? v2Ta.value.trim() : (cur.v2Text || '').trim();
+        const check = Writing.validateRewriteSubmission(cur.v1Text, textV2, cur.taskType);
+        if (!check.ok) {
+          UI.showToast(check.error);
+          return;
+        }
+        Writing.updateActiveDraft({ v2Text: textV2 });
+        gradingInFlight = true;
+        renderStudio();
+        const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        gradingAbort = ac;
+        try {
+          const fb2 = await Writing.gradeEssay(cur.taskType, promptObj, textV2, true, cur.v1Feedback, ac ? ac.signal : undefined);
+          gradingInFlight = false;
+          gradingAbort = null;
+          const updated = Writing.updateActiveDraft({ v2Text: textV2, v2Feedback: fb2, phase: 'done' }).draft;
+          Writing.archiveCompletedEssay(updated);
+
+          // Anti-farm XP reward + Daily Task Check-in integration!
+          const rf = Discipline ? Discipline.evaluateReward({ itemKey: 'writing:' + cur.promptId + ':' + cur.date, date: cur.date, commit: true }) : { factor: 1 };
+          const baseXp = fb2.overallBand > (cur.v1Feedback ? cur.v1Feedback.overallBand : 0) ? 34 : 26;
+          const earnedXp = Math.round(baseXp * rf.factor);
+          if (earnedXp > 0) UI.awardCultivation(earnedXp, false);
+
+          Sound.SFX.victory();
+          if (activeMount.fromDaily && Discipline && Discipline.completeWritingWithRewrite) {
+            const fin = Discipline.completeWritingWithRewrite({
+              promptId: cur.promptId,
+              v2Band: fb2.overallBand,
+              v1Band: cur.v1Feedback ? cur.v1Feedback.overallBand : fb2.overallBand,
+              wordCount: Writing.countWords(textV2),
+              earnedXp: earnedXp,
+              date: cur.date
+            });
+            if (fin && fin.bonusXp > 0) UI.awardCultivation(fin.bonusXp, false);
+            if (fin && fin.planCompleted && UI.leaveFocusChrome && UI.renderDailyReportView) {
+              UI.showToast('重修成卷！预估 Band ' + fb2.overallBand.toFixed(1) + '，今日修行已全部打卡完成！');
+              UI.leaveFocusChrome();
+              UI.renderDailyReportView(fin.report);
+              return;
+            }
+          } else {
+            UI.showToast('重修成卷！已归档版本对比并更新写作分数曲线（+' + earnedXp + ' 修为）');
+          }
+          renderStudio();
+        } catch (err) {
+          gradingInFlight = false;
+          gradingAbort = null;
+          if (!err || err.name !== 'AbortError') UI.showToast('复评失败：' + (err && err.message ? err.message : '请重试'));
+          renderStudio();
+        }
+      });
+    }
+
+    if ($('writingViewHistoryBtn')) {
+      $('writingViewHistoryBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        studioTab = 'history';
+        renderStudio();
+      });
+    }
+    if ($('writingStartNewBtn')) {
+      $('writingStartNewBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        const pool = Writing.getPromptsByType(draft.taskType);
+        const curIdx = pool.findIndex(function (p) { return p.id === draft.promptId; });
+        const nextPrompt = pool[(curIdx + 1) % pool.length];
+        Writing.getOrCreateDraft({ taskType: draft.taskType, promptId: nextPrompt.id, forceNew: true, fromDaily: false });
+        renderStudio();
+      });
+    }
+    if ($('writingToDailyReportBtn') && UI.renderDailyReportView) {
+      $('writingToDailyReportBtn').addEventListener('click', function () {
+        if (UI.leaveFocusChrome) UI.leaveFocusChrome();
+        UI.renderDailyReportView();
+      });
+    }
+  }
+
+  global.SpireWritingView = {
+    openWritingStudio: openWritingStudio,
+    mountDailyWriting: mountDailyWriting,
+    stopWritingTimers: stopWritingTimers,
+    drawWritingCurve: drawWritingCurve
+  };
+  UI.openWritingStudio = openWritingStudio;
+  UI.mountDailyWriting = mountDailyWriting;
+})(window);

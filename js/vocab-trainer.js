@@ -32,6 +32,39 @@
     VARIANT_MAP[b].push(a);
   });
 
+  // IELTS Listening High-Frequency Scenario Weighting Dictionary (Part 1-4 core spelling/auditory traps)
+  const LISTENING_SCENARIOS = [
+    { name: '租房与设施', words: ['accommodation','apartment','available','balcony','basement','budget','cash','deposit','district','electricity','equipment','facility','furniture','heating','household','housing','insurance','kitchen','lease','local','location','maintenance','neighborhood','parking','property','quiet','rent','repair','resident','security','shared','suburb','tenant','utilities'] },
+    { name: '校园与课程', words: ['academic','application','assignment','assistant','attend','certificate','colleague','course','credit','curriculum','deadline','degree','department','dictionary','discussion','education','educational','enrollment','essay','exam','feedback','graduate','journal','laboratory','lecture','library','material','module','online','orientation','participant','professor','project','qualification','reading','recommend','recommendation','register','registration','research','researcher','schedule','seminar','session','textbook','tuition','tutorial','workshop'] },
+    { name: '交通与旅游', words: ['adventure','airport','arrival','avenue','bicycle','booking','branch','bridge','cancel','cancellation','coach','commute','delay','departure','destination','distance','exhibition','flight','gallery','guide','harbor','hotel','information','insurance','itinerary','journey','lane','luggage','museum','passenger','passport','platform','railway','reception','reserve','route','schedule','sightseeing','station','subway','ticket','tour','tourism','traffic','transfer','transport','travel','vehicle','visitor'] },
+    { name: '医疗与健康', words: ['allergy','anxiety','appointment','balance','calorie','clinic','condition','depression','diet','disease','doctor','emergency','emotional','energy','exercise','fitness','habit','health','healthy','hospital','illness','injury','medical','medicine','mental','muscle','nutrition','obesity','patient','pharmacy','physical','prescription','protein','recovery','relax','sleep','stress','symptom','therapy','treatment','vitamin','weight'] },
+    { name: '职场与财务', words: ['account','agency','agent','annual','apply','benefit','bonus','budget','business','career','charge','client','company','consumer','contact','contract','cost','customer','demand','discount','economy','economic','employee','employer','entrepreneur','executive','expense','experience','fee','finance','financial','firm','fund','hire','income','industry','interview','investment','invoice','labor','management','manager','manufacturer','market','marketing','meeting','office','opportunity','organization','partner','payment','performance','policy','price','product','productivity','professional','profit','promote','purchase','quality','receipt','refund','salary','saving','service','shift','staff','strategy','supply','tax','training','volunteer','workplace'] },
+    { name: '环境与学术', words: ['adapt','agriculture','analysis','analyze','animal','atmosphere','biodiversity','carbon','climate','coastal','community','conservation','consume','consumption','crisis','crop','current','damage','data','debate','decade','decline','destroy','development','diversity','ecology','ecosystem','effect','emission','endangered','energy','environment','environmental','evidence','experiment','explore','extinct','factor','finding','forest','fossil','fuel','genetic','global','growth','habitat','harm','harmful','impact','increase','innovation','interact','interaction','issue','landscape','marine','measure','method','migration','natural','nature','ocean','organic','outcome','pattern','planet','plant','plastic','pollution','population','potential','power','preserve','process','protection','rainfall','rare','recycle','reduce','region','release','renewable','resource','response','result','reveal','risk','river','sample','science','scientific','sea','season','significant','soil','solar','solution','source','species','statistics','structure','study','survey','sustainable','system','temperature','theory','threat','trend','urban','variety','water','weather','wild','wildlife'] }
+  ];
+
+  const SCENARIO_MAP = {};
+  LISTENING_SCENARIOS.forEach(function (sc) {
+    sc.words.forEach(function (w) {
+      const k = w.toLowerCase();
+      if (!SCENARIO_MAP[k]) SCENARIO_MAP[k] = sc.name;
+    });
+  });
+
+  function getListeningScenario(word) {
+    return SCENARIO_MAP[String(word || '').toLowerCase()] || '';
+  }
+
+  function getListeningWeight(item) {
+    if (!item || !item.w) return 1;
+    const w = item.w.toLowerCase();
+    let score = 1;
+    if (SCENARIO_MAP[w]) score += 2.2;
+    if (/([a-z])\1/.test(w)) score += 0.5; // Double-letter spelling traps (accommodation, recommend, committee...)
+    if (item.c === 'B1' || item.c === 'B2') score += 0.4;
+    if (progress.wrongMap[w] && progress.wrongMap[w].needReview) score += 2.5;
+    return Number((score * (1 + Math.log10(Math.max(1, item.f || 1)))).toFixed(2));
+  }
+
   function getBank() {
     return Array.isArray(global.SpireVocabBank) ? global.SpireVocabBank : [];
   }
@@ -69,7 +102,13 @@
   }
 
   function saveProgress(prog) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prog)); } catch (e) {}
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(prog));
+      return true;
+    } catch (e) {
+      if (hooks && hooks.showToast) hooks.showToast('听写进度写入本地存储失败，请检查浏览器存储空间');
+      return false;
+    }
   }
 
   function escapeHtml(s) {
@@ -160,6 +199,28 @@
     return bank.slice(start, start + VOLUME_SIZE);
   }
 
+  function getSrsDueWordsList() {
+    const bank = getBank();
+    if (!global.SpireSRS || typeof global.SpireSRS.getDueQueue !== 'function') return getWrongWordsList();
+    const dueCards = global.SpireSRS.getDueQueue(null, { kind: 'vocab' });
+    const byWord = {};
+    bank.forEach(function (x) { byWord[x.w.toLowerCase()] = x; });
+    const out = [];
+    dueCards.forEach(function (c) {
+      const key = String(c.word || c.itemId || '').toLowerCase();
+      if (byWord[key]) out.push(byWord[key]);
+    });
+    return out;
+  }
+
+  function getListeningWeightedList() {
+    const bank = getBank();
+    const matched = bank.filter(function (x) { return Boolean(getListeningScenario(x.w)); });
+    const pool = matched.length ? matched.slice() : bank.slice(0, 200);
+    pool.sort(function (a, b) { return getListeningWeight(b) - getListeningWeight(a); });
+    return pool.slice(0, 120);
+  }
+
   function getWrongWordsList() {
     const bank = getBank();
     return bank.filter(function (item) {
@@ -188,7 +249,11 @@
     sessionXp = 0;
 
     let pool = [];
-    if (progress.mode === 'wrong') {
+    if (progress.mode === 'srs_due') {
+      pool = getSrsDueWordsList();
+    } else if (progress.mode === 'listening_scene') {
+      pool = getListeningWeightedList();
+    } else if (progress.mode === 'wrong') {
       pool = getWrongWordsList();
     } else if (progress.mode === 'cefr') {
       pool = getCefrList(progress.cefrFilter);
@@ -196,7 +261,7 @@
       pool = getVolumeSlice(progress.volumeIndex);
     }
 
-    if (progress.skipMastered && progress.mode !== 'wrong') {
+    if (progress.skipMastered && progress.mode !== 'wrong' && progress.mode !== 'srs_due') {
       const unmastered = pool.filter(function (item) { return !progress.mastered[item.w.toLowerCase()]; });
       if (unmastered.length) pool = unmastered;
     }
@@ -300,15 +365,16 @@
     }, ms);
   }
 
-  function showCorrectBanner(item, xpGain, isVariant) {
+  function showCorrectBanner(item, xpGain, isVariant, rewardNote) {
     hideFlashHint();
     const box = document.getElementById('vocabFlashBox');
     if (!box) return;
     box.hidden = false;
     box.className = 'vocab-flash-box is-ok visible';
+    const extraSuffix = (isVariant ? '（英美拼写均认可）' : '') + (rewardNote ? (' · ' + rewardNote) : '');
     box.innerHTML =
       '<div class="vocab-flash-head">' +
-        '<span class="vocab-flash-badge ok">✓ 拼写正确 · +' + xpGain + ' 修为' + (isVariant ? '（英美拼写均认可）' : '') + '</span>' +
+        '<span class="vocab-flash-badge ok">✓ 拼写正确 · +' + xpGain + ' 修为' + escapeHtml(extraSuffix) + '</span>' +
         '<span class="vocab-flash-sub">即将进入下一词…</span>' +
       '</div>' +
       '<div class="vocab-flash-word ok">' + escapeHtml(item.w) + ' <span class="vocab-cefr-pill">' + escapeHtml(item.c) + '</span></div>' +
@@ -349,6 +415,12 @@
       prev.needReview = true;
       progress.wrongMap[key] = prev;
       saveProgress(progress);
+      if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
+        global.SpireSRS.recordReview('vocab:' + key, {
+          kind: 'vocab', mode: 'vocab', itemId: key, word: item.w, label: item.w,
+          correct: false, errorType: 'spelling_err', trapBoost: true
+        });
+      }
 
       if (global.SpireSound) global.SpireSound.SFX.hurt();
       inp.classList.remove('vocab-shake');
@@ -369,9 +441,10 @@
       return;
     }
 
-    // CORRECT: mark mastered/reviewed, award Cultivation XP, advance to next word!
+    // CORRECT: mark mastered/reviewed, apply anti-farm reward check, award Cultivation XP, advance to next word!
     awaitingAdvance = true;
     const cleanFirstTry = currentWordErrors === 0;
+    const wasAlreadyMastered = Boolean(progress.mastered[key] && !(progress.wrongMap[key] && progress.wrongMap[key].needReview));
     sessionDone += 1;
     progress.totalCorrect = (progress.totalCorrect || 0) + 1;
 
@@ -387,17 +460,30 @@
       progress.mastered[key] = true;
     }
 
-    const xpGain = cleanFirstTry ? 3 : 1;
+    const rawXp = cleanFirstTry ? 3 : 1;
+    const rf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+      ? global.SpireDiscipline.evaluateReward({ itemKey: 'vocab:' + key, alreadyMastered: wasAlreadyMastered, commit: true })
+      : { factor: 1, reason: '' };
+    const xpGain = Math.round(rawXp * rf.factor);
     sessionXp += xpGain;
     saveProgress(progress);
+    let srsNote = '';
+    if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
+      const srsRes = global.SpireSRS.recordReview('vocab:' + key, {
+        kind: 'vocab', mode: 'vocab', itemId: key, word: item.w, label: item.w,
+        correct: true, hadRetries: !cleanFirstTry, fastClean: cleanFirstTry, errorType: 'spelling_err'
+      });
+      if (srsRes && srsRes.nextIntervalDays) srsNote = 'SM-2：' + srsRes.nextIntervalDays + ' 天后复测';
+    }
 
     if (global.SpireSound) {
       if (sessionStreak > 0 && sessionStreak % 10 === 0) global.SpireSound.SFX.crit();
       else global.SpireSound.SFX.hit(Math.min(7, sessionStreak));
     }
-    if (hooks.awardCultivation) hooks.awardCultivation(xpGain, false);
+    if (xpGain > 0 && hooks.awardCultivation) hooks.awardCultivation(xpGain, false);
 
-    showCorrectBanner(item, xpGain, res.variant);
+    const combinedNote = [rf.reason, srsNote].filter(Boolean).join(' · ');
+    showCorrectBanner(item, xpGain, res.variant, combinedNote);
     updateInlineStats();
 
     advanceTimerId = setTimeout(function () {
@@ -459,9 +545,12 @@
     const wrongDue = getWrongWordsList().length;
 
     if (!queue.length) {
+      const emptyTitle = progress.mode === 'srs_due'
+        ? 'SM-2 今日到期错词已全部清空！'
+        : (progress.mode === 'wrong' ? '错词本已全部清空！' : '当前筛选条件下暂无待听写词汇');
       return '<div class="vocab-empty-box">' +
-        '<h3>' + (progress.mode === 'wrong' ? '错词本已全部清空！' : '当前筛选条件下暂无待听写词汇') + '</h3>' +
-        '<p class="muted-note">' + (progress.mode === 'wrong' ? '恭喜道友，先前拼错的词已全部重新攻克。可切换回「按卷精听」继续攻克高频新卷。' : '请取消勾选「跳过已掌握」或切换其他词卷 / 难度等级。') + '</p>' +
+        '<h3>' + emptyTitle + '</h3>' +
+        '<p class="muted-note">' + (progress.mode === 'wrong' || progress.mode === 'srs_due' ? '到期词汇已完成巩固并自动拉长复习间隔。可切换至「听力场景高频」或「按卷」继续精听。' : '请取消勾选「跳过已掌握」或切换其他词卷 / 难度等级。') + '</p>' +
         '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">' +
           '<button type="button" class="primary-btn" id="vocabSwitchVolBtn">返回按卷精听</button>' +
           '<button type="button" class="ghost-btn" id="vocabDisableSkipBtn">取消跳过已掌握</button>' +
@@ -512,6 +601,7 @@
         '<div class="vocab-meta-chips">' +
           '<span class="vocab-meta-chip">字母数：' + item.w.length + '</span>' +
           '<span class="vocab-meta-chip">难度：' + escapeHtml(item.c) + '</span>' +
+          (getListeningScenario(item.w) ? '<span class="vocab-meta-chip">听力场景高频 · ' + escapeHtml(getListeningScenario(item.w)) + '</span>' : '') +
           (progress.wrongMap[item.w.toLowerCase()] && progress.wrongMap[item.w.toLowerCase()].count
             ? '<span class="vocab-meta-chip warn">历史错拼 ' + progress.wrongMap[item.w.toLowerCase()].count + ' 次</span>'
             : '') +
@@ -648,9 +738,13 @@
             '<div class="field-group">' +
               '<label class="field-label">听写模式</label>' +
               '<div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr);">' +
+                '<button type="button" class="seg-tab' + (progress.mode === 'listening_scene' ? ' active' : '') + '" data-vocab-mode="listening_scene">听力高频</button>' +
+                '<button type="button" class="seg-tab' + (progress.mode === 'srs_due' ? ' active' : '') + '" data-vocab-mode="srs_due">到期(' + getSrsDueWordsList().length + ')</button>' +
+                '<button type="button" class="seg-tab' + (progress.mode === 'wrong' ? ' active' : '') + '" data-vocab-mode="wrong">错词(' + wrongDue + ')</button>' +
+              '</div>' +
+              '<div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(2,1fr);margin-top:6px;">' +
                 '<button type="button" class="seg-tab' + (progress.mode === 'volume' ? ' active' : '') + '" data-vocab-mode="volume">按卷</button>' +
                 '<button type="button" class="seg-tab' + (progress.mode === 'cefr' ? ' active' : '') + '" data-vocab-mode="cefr">按难度</button>' +
-                '<button type="button" class="seg-tab' + (progress.mode === 'wrong' ? ' active' : '') + '" data-vocab-mode="wrong">错词(' + wrongDue + ')</button>' +
               '</div>' +
             '</div>' +
 
@@ -658,7 +752,9 @@
               ? '<div class="field-group"><label class="field-label" for="vocabVolSelect">选择高频词卷（每卷 50 词）</label><select id="vocabVolSelect" class="text-input">' + volOptions + '</select></div>'
               : (progress.mode === 'cefr'
                   ? '<div class="field-group"><label class="field-label" for="vocabCefrSelect">选择 CEFR 难度</label><select id="vocabCefrSelect" class="text-input">' + cefrOptions + '</select></div>'
-                  : '<p class="muted-note" style="margin:0 0 14px;">当前仅听写曾拼错过的词；一次拼对后自动移出待重听列表。</p>')) +
+                  : (progress.mode === 'listening_scene'
+                      ? '<p class="muted-note" style="margin:0 0 14px;">已按雅思听力 6 大高频场景（租房/校园/交通/医疗/职场/环境）+ 双写易错拼写加权排序。</p>'
+                      : '<p class="muted-note" style="margin:0 0 14px;">由 SM-2 间隔重复算法自动生成今日到期错词队列；拼对自动拉长间隔，拼错次日高频重现。</p>'))) +
 
             '<div class="field-group">' +
               '<label class="field-label" for="vocabFlashDuration">错拼提示停留时长</label>' +
@@ -944,6 +1040,9 @@
   global.SpireVocabTrainer = {
     mount: mount,
     unmount: unmount,
+    getListeningScenario: getListeningScenario,
+    getListeningWeightedList: getListeningWeightedList,
+    getSrsDueWordsList: getSrsDueWordsList,
     getSubTab: function () { return subTab; },
     setSubTab: setSubTab,
     getStats: getStats,

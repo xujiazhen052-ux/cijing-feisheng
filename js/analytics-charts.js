@@ -150,7 +150,8 @@
 
       ctx.font = '600 10px "Segoe UI", "Microsoft YaHei UI", sans-serif';
       ctx.fillStyle = '#536f69';
-      const subText = s.attempts > 0 ? (s.accuracy + '% · ' + s.elo) : ('待测 · ' + s.elo);
+      const bandPart = s.band ? (' · B' + s.band) : '';
+      const subText = s.attempts > 0 ? (s.accuracy + '% · ' + s.elo + bandPart) : ('Elo ' + s.elo + bandPart);
       ctx.fillText(subText, lx, ly + 11);
     });
   }
@@ -310,26 +311,30 @@
   }
 
   function buildDiagnosticMarkup(summary) {
+    const cal = summary.bandCalibration || { sampleCount: 0 };
+    const calNote = cal.sampleCount > 0 ? ('已由 ' + cal.sampleCount + ' 次模考校准') : '理论 Elo 映射（模考后自动校准）';
     const subRows = (summary.subskills || []).map(function (s) {
       const accStr = s.attempts > 0 ? (s.accuracy + '%') : '待测';
       const secStr = s.attempts > 0 ? (s.avgSec + 's/' + s.targetSec + 's') : ('目标 ' + s.targetSec + 's');
+      const bandStr = s.band ? ('Band ' + s.band) : '-';
       const pillCls = s.attempts === 0 ? '' : (s.accuracy < 60 ? 'bad' : (s.accuracy >= 80 ? 'ok' : 'warn'));
       return '<div class="subskill-pill ' + pillCls + '">' +
         '<span class="subskill-name">' + s.short + '</span>' +
-        '<span class="subskill-meta">Elo ' + s.elo + ' · ' + accStr + ' · ' + secStr + '</span>' +
+        '<span class="subskill-meta">Elo ' + s.elo + ' / <strong>' + bandStr + '</strong> · ' + accStr + ' · ' + secStr + '</span>' +
       '</div>';
     }).join('');
 
     return '<div class="diag-charts-grid">' +
       '<div class="diag-chart-card">' +
         '<div class="diag-card-head">' +
-          '<h3>七维听读子能力雷达图</h3>' +
+          '<h3>七维听读雷达图</h3>' +
           '<div class="diag-legend">' +
             '<span><i class="lg-dot jade"></i>正确率</span>' +
-            '<span><i class="lg-dot sky"></i>子 Elo</span>' +
+            '<span><i class="lg-dot sky"></i>Elo·Band</span>' +
           '</div>' +
         '</div>' +
         '<canvas id="diagRadarCanvas" class="diag-canvas" aria-label="七维听读子能力诊断雷达图"></canvas>' +
+        '<div class="muted-note" style="margin-top:6px;text-align:center;">' + calNote + '</div>' +
       '</div>' +
       '<div class="diag-chart-card">' +
         '<div class="diag-card-head">' +

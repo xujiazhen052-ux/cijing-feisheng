@@ -616,6 +616,60 @@
     return await requestText(system, userPrompt, { jsonMode: false, timeoutMs: 18000 });
   }
 
+  function validateWritingEvaluation(parsed) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('AI 写作批改返回不是合法对象');
+    }
+    const clampB = function (v, fb) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fb;
+      return Math.round(Math.max(4.0, Math.min(9.0, n)) * 2) / 2;
+    };
+    const sc = (parsed.scores && typeof parsed.scores === 'object') ? parsed.scores : {};
+    const TR = clampB(sc.TR != null ? sc.TR : sc.TA, 5.5);
+    const CC = clampB(sc.CC, 5.5);
+    const LR = clampB(sc.LR, 5.5);
+    const GRA = clampB(sc.GRA, 5.5);
+    const overallBand = clampB(parsed.overallBand != null ? parsed.overallBand : (TR + CC + LR + GRA) / 4, 5.5);
+    const edits = Array.isArray(parsed.sentenceEdits)
+      ? parsed.sentenceEdits.filter(function (e) { return e && typeof e.original === 'string' && e.original.trim() && typeof e.revised === 'string' && e.revised.trim(); }).slice(0, 10).map(function (e) {
+          return {
+            original: e.original.trim(),
+            revised: e.revised.trim(),
+            reason: String(e.reason || '优化表达与语法准确性').trim(),
+            category: ['TR', 'TA', 'CC', 'LR', 'GRA'].includes(String(e.category || '').toUpperCase()) ? String(e.category).toUpperCase() : 'GRA'
+          };
+        })
+      : [];
+    return {
+      source: 'ai',
+      overallBand: overallBand,
+      scores: { TR: TR, CC: CC, LR: LR, GRA: GRA },
+      summary: String(parsed.summary || ('官方四项综合评估预估 Band ' + overallBand.toFixed(1))).trim(),
+      strengths: Array.isArray(parsed.strengths) ? parsed.strengths.map(function (x) { return String(x || '').trim(); }).filter(Boolean).slice(0, 4) : [],
+      priorityFixes: Array.isArray(parsed.priorityFixes) ? parsed.priorityFixes.map(function (x) { return String(x || '').trim(); }).filter(Boolean).slice(0, 4) : [],
+      sentenceEdits: edits,
+      problemParagraphTip: String(parsed.problemParagraphTip || '请对照上方逐句批改，重点重写存在逻辑断层或语法失误的段落。').trim()
+    };
+  }
+
+  async function evaluateWritingEssay(params) {
+    const p = params || {};
+    const taskLabel = p.taskType === 'task1' ? 'IELTS Academic Writing Task 1 (150+ words)' : 'IELTS Academic Writing Task 2 (250+ words)';
+    const system = 'You are a strict, encouraging certified IELTS Writing examiner. Grade the essay strictly by the 4 official IELTS criteria (TR/TA, CC, LR, GRA) in 0.5-band increments (4.0-9.0). Give concrete sentence-by-sentence corrections with concise Chinese explanations (encouraging tone, no shaming). Output strictly valid JSON only.';
+    const userPrompt = [
+      'Task: ' + taskLabel,
+      'Version: ' + (p.version === 2 ? 'Rewrite v2 (compare improvement)' : 'First Draft v1'),
+      'Prompt:\n' + String(p.prompt || ''),
+      'Candidate Essay:\n' + String(p.essay || ''),
+      p.previousFeedback ? ('Previous v1 Overall Band: ' + p.previousFeedback.overallBand) : '',
+      'Return JSON ONLY with exact keys:',
+      '{"overallBand":6.0,"scores":{"TR":6.0,"CC":6.0,"LR":5.5,"GRA":5.5},"summary":"2-3句鼓励且精准的中文总评","strengths":["亮点1","亮点2"],"priorityFixes":["最优先提分点1","最优先提分点2"],"problemParagraphTip":"指出最需要重写的问题段落与具体改法","sentenceEdits":[{"original":"candidate exact sentence","revised":"Band 7.0 improved sentence","reason":"简明中文修改理由","category":"TR|CC|LR|GRA"}]}'
+    ].join('\n\n');
+    const raw = await requestText(system, userPrompt, { jsonMode: true, timeoutMs: p.timeoutMs || 35000, signal: p.signal });
+    return validateWritingEvaluation(extractJson(raw));
+  }
+
   global.SpireAPI = {
     TRUSTED_API_HOSTS: TRUSTED_API_HOSTS,
     GEMINI_MODELS: GEMINI_MODELS,
@@ -633,6 +687,8 @@
     syncMistakesToNotebook: syncMistakesToNotebook,
     testConnection: testConnection,
     generateEncounter: generateEncounter,
-    diagnoseMistake: diagnoseMistake
+    diagnoseMistake: diagnoseMistake,
+    validateWritingEvaluation: validateWritingEvaluation,
+    evaluateWritingEssay: evaluateWritingEssay
   };
 })(window);

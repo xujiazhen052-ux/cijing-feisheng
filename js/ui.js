@@ -77,7 +77,11 @@
   }
 
   function getBackBarContext() {
-    if (state.view === 'title') return null;
+    if (state.view === 'title' || state.view === 'daily') return null;
+    if (state.view === 'daily_report') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '今日战报', current: true }] };
+    if (state.view === 'mock') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '整套限时模考', current: true }] };
+    if (state.view === 'timed_reading') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '阅读整篇 20 分钟限时', current: true }] };
+    if (state.view === 'writing') return { parentKey: 'title', backLabel: '返回首页', crumbs: [{ label: '首页', action: 'home' }, { label: '丹青文试 · 限时写作', current: true }] };
     if (state.view === 'vocab') {
       const sub = (global.SpireVocabTrainer && global.SpireVocabTrainer.getSubTab) ? global.SpireVocabTrainer.getSubTab() : 'practice';
       return sub === 'browse'
@@ -127,6 +131,7 @@
   function goBack() {
     const openDialog = document.querySelector('dialog.spire-dialog[open]');
     if (openDialog) { openDialog.close(); return true; }
+    if (state.view === 'daily') { if (UI.requestExitFocus) UI.requestExitFocus(); return true; }
     if (state.view === 'title') return false;
     Sound.SFX.click();
 
@@ -177,12 +182,22 @@
       return;
     }
     if (state.navStack.length > 1) state.navStack.pop();
+    const locHash = String((global.location && global.location.hash) || '').trim();
+    if (!st && locHash && locHash !== '#home') {
+      state.handlingPopstate = true;
+      try { hydrateInitialRoute(); } finally { state.handlingPopstate = false; }
+      return;
+    }
     const targetKey = (st && st.key) ? st.key : 'title';
     if (targetKey === state.currentRouteKey) return;
-
     state.handlingPopstate = true;
     try {
-      if (!st || st.view === 'title' || targetKey === 'title') renderTitle();
+      if (!st || st.view === 'title' || targetKey === 'title') { if (UI.leaveFocusChrome) UI.leaveFocusChrome(); renderTitle(); }
+      else if (st.view === 'daily' && UI.openDailyFlow) UI.openDailyFlow(null, true, false);
+      else if (st.view === 'daily_report' && UI.renderDailyReportView) UI.renderDailyReportView();
+      else if (st.view === 'mock' && UI.openMockExam) UI.openMockExam(true);
+      else if (st.view === 'timed_reading' && UI.openTimedReading) UI.openTimedReading(true);
+      else if (st.view === 'writing' && UI.openWritingStudio) UI.openWritingStudio(true);
       else if (st.view === 'map' || st.view === 'stage') startClimbOrResume(false);
       else if (st.view === 'practice') startQuickPractice(st.mode || 'listening_dictation');
       else if (st.view === 'vocab') {
@@ -191,20 +206,19 @@
         else if (global.SpireVocabTrainer && global.SpireVocabTrainer.setSubTab) global.SpireVocabTrainer.setSubTab(sub, true);
         syncRoute({ key: 'vocab:' + sub, view: 'vocab', subTab: sub, hash: sub === 'browse' ? '#vocab-browse' : '#vocab' }, true);
       } else renderTitle();
-    } finally {
-      state.handlingPopstate = false;
-    }
+    } finally { state.handlingPopstate = false; }
   }
-
   function hydrateInitialRoute() {
     const hash = String((global.location && global.location.hash) || '').trim();
+    if (hash === '#daily' && UI.openDailyFlow) { UI.openDailyFlow(null, true, false); return; }
+    if (hash === '#daily-report' && UI.renderDailyReportView) { UI.renderDailyReportView(); return; }
+    if (hash === '#mock' && UI.openMockExam) { UI.openMockExam(true); return; }
+    if (hash === '#timed-reading' && UI.openTimedReading) { UI.openTimedReading(true); return; }
+    if (hash === '#writing' && UI.openWritingStudio) { UI.openWritingStudio(true); return; }
     if (hash === '#vocab-browse') { openVocabTrainer(true, 'browse'); return; }
     if (hash === '#vocab') { openVocabTrainer(true, 'practice'); return; }
     if (hash === '#climb' || hash.indexOf('#climb-') === 0) { startClimbOrResume(false, true); return; }
-    if (hash.indexOf('#practice-') === 0) {
-      const mode = hash.slice('#practice-'.length);
-      if (Engine.ROOM_META[mode] && !['elite', 'rest', 'boss'].includes(mode)) { startQuickPractice(mode, true); return; }
-    }
+    if (hash.indexOf('#practice-') === 0) { const mode = hash.slice('#practice-'.length); if (Engine.ROOM_META[mode] && !['elite', 'rest', 'boss'].includes(mode)) { startQuickPractice(mode, true); return; } }
     renderTitle(true);
   }
 
@@ -238,21 +252,16 @@
 
   function updateTopHud() {
     updateRealmHud();
-    const hud = $('runHud');
-    const isQuick = Boolean(state.view === 'combat' && state.run && state.run.isQuickPractice);
-    const isClimb = Boolean(state.view === 'map' || state.view === 'rest' || state.view === 'loot' || (state.view === 'combat' && state.run && !state.run.isQuickPractice));
+    const hud = $('runHud'), r = state.run;
+    const isQuick = Boolean(state.view === 'combat' && r && r.isQuickPractice);
+    const isClimb = Boolean(state.view === 'map' || state.view === 'rest' || state.view === 'loot' || (state.view === 'combat' && r && !r.isQuickPractice));
     if ($('navHomeBtn')) $('navHomeBtn').classList.toggle('active', state.view === 'title');
     if ($('navPracticeBtn')) $('navPracticeBtn').classList.toggle('active', isQuick);
     if ($('navMapBtn')) $('navMapBtn').classList.toggle('active', isClimb);
     if ($('navVocabBtn')) $('navVocabBtn').classList.toggle('active', state.view === 'vocab');
     updateBackBar();
-
     if (!hud) return;
-    const r = state.run;
-    if (!r || r.isQuickPractice || state.view === 'title' || state.view === 'vocab' || state.view === 'end') {
-      hud.hidden = true;
-      return;
-    }
+    if (!r || r.isQuickPractice || ['title', 'vocab', 'end', 'daily', 'daily_report', 'mock', 'timed_reading', 'writing'].includes(state.view)) { hud.hidden = true; return; }
     hud.hidden = false;
     const totalFloors = r.totalFloors || (r.map ? r.map.length : 5) || 5;
     const activeFloor = (state.combat && state.combat.node && state.combat.node.floor) || (state.view === 'rest' && state.restNode && state.restNode.floor) || r.floor || 0;
@@ -260,26 +269,17 @@
     if ($('hudHp')) $('hudHp').textContent = r.hp + '/' + r.maxHp;
   }
 
-  function stopRoundTimer() {
-    if (state.timerIntervalId) { clearInterval(state.timerIntervalId); state.timerIntervalId = null; }
-  }
+  function stopRoundTimer() { if (state.timerIntervalId) { clearInterval(state.timerIntervalId); state.timerIntervalId = null; } }
 
   function startRoundTimer() {
     stopRoundTimer();
-    const c = state.combat;
-    if (!c) return;
-    c.roundStartedAt = Date.now();
-    c.lastElapsedMs = 0;
-    c.overtimeShieldTicks = 0;
-    c.overtimeShieldTotal = 0;
+    const c = state.combat; if (!c) return;
+    c.roundStartedAt = Date.now(); c.lastElapsedMs = 0; c.overtimeShieldTicks = 0; c.overtimeShieldTotal = 0;
     const updateTick = function () {
-      const badge = $('questionTimerBadge');
-      if (!state.combat || state.combat.turnResolved) return;
-      const curC = state.combat;
-      const sec = Math.floor((Date.now() - curC.roundStartedAt) / 1000);
-      const target = Engine.getTargetSec(curC.mode);
-      const paceActive = !curC.isQuickPractice && Engine.isPacePressureActive(null, curC.enemy);
-      if (paceActive && sec > target && curC.enemy && curC.enemy.hp > 0) {
+      const badge = $('questionTimerBadge'), curC = state.combat;
+      if (!curC || curC.turnResolved) return;
+      const sec = Math.floor((Date.now() - curC.roundStartedAt) / 1000), target = Engine.getTargetSec(curC.mode);
+      if (!curC.isQuickPractice && Engine.isPacePressureActive(null, curC.enemy) && sec > target && curC.enemy && curC.enemy.hp > 0) {
         const wantedTicks = Math.min(3, 1 + Math.floor((sec - target - 1) / 15));
         while ((curC.overtimeShieldTicks || 0) < wantedTicks) {
           curC.overtimeShieldTicks = (curC.overtimeShieldTicks || 0) + 1;
@@ -294,8 +294,7 @@
         }
       }
       if (badge) {
-        const suffix = curC.overtimeShieldTotal > 0 ? (' · 敌盾+' + curC.overtimeShieldTotal) : '';
-        badge.textContent = '用时 ' + sec + 's / 建议 ' + target + 's' + suffix;
+        badge.textContent = '用时 ' + sec + 's / 建议 ' + target + 's' + (curC.overtimeShieldTotal > 0 ? (' · 敌盾+' + curC.overtimeShieldTotal) : '');
         badge.classList.toggle('overtime', sec > target);
       }
     };
@@ -304,39 +303,26 @@
   }
 
   function getRoundElapsedMs() {
-    const c = state.combat;
-    if (!c || !c.roundStartedAt) return 0;
-    const ms = Math.max(200, Date.now() - c.roundStartedAt);
-    c.lastElapsedMs = ms;
-    return ms;
+    const c = state.combat; if (!c || !c.roundStartedAt) return 0;
+    c.lastElapsedMs = Math.max(200, Date.now() - c.roundStartedAt);
+    return c.lastElapsedMs;
   }
 
   function renderTimerPillHtml(mode) {
-    const c = state.combat;
-    const target = Engine.getTargetSec(mode);
+    const c = state.combat, target = Engine.getTargetSec(mode);
     const sec = (c && c.turnResolved && c.lastElapsedMs) ? (c.lastElapsedMs / 1000).toFixed(1) : (c && c.roundStartedAt ? Math.floor((Date.now() - c.roundStartedAt) / 1000) : 0);
     const suffix = (c && c.overtimeShieldTotal > 0) ? (' · 敌盾+' + c.overtimeShieldTotal) : '';
     return '<span class="timer-pill' + (Number(sec) > target ? ' overtime' : '') + '" id="questionTimerBadge">用时 ' + sec + 's / 建议 ' + target + 's' + suffix + '</span>';
   }
-
   function buildEloMetricHtml(eloRes) {
     if (!eloRes) return '';
     const delta = Number.isFinite(eloRes.playerDelta) ? eloRes.playerDelta : (Number(eloRes.delta) || 0);
     const bandText = (eloRes.bandAfter != null && eloRes.bandAfter !== '') ? String(eloRes.bandAfter) : '待测';
-    const sign = delta >= 0 ? '+' : '';
-    return '<div class="elo-metric-strip">' +
-      '<span class="elo-chip">耗时 ' + ((Number(eloRes.timeMs) || 0) / 1000).toFixed(1) + 's' + (eloRes.overtime ? '（超时）' : '') + '</span>' +
-      '<span class="elo-chip">估分 ' + Engine.escapeHtml(bandText) + '</span>' +
-      '<span class="elo-chip ' + (delta >= 0 ? 'up' : 'down') + '">能力分 ' + eloRes.playerBefore + ' → ' + eloRes.playerAfter + ' (' + sign + delta + ')</span>' +
-      '<span class="elo-chip">题难分 ' + eloRes.itemBefore + ' → ' + eloRes.itemAfter + '</span>' +
-    '</div>';
+    return '<div class="elo-metric-strip"><span class="elo-chip">耗时 ' + ((Number(eloRes.timeMs) || 0) / 1000).toFixed(1) + 's' + (eloRes.overtime ? '（超时）' : '') + '</span><span class="elo-chip">估分 ' + Engine.escapeHtml(bandText) + '</span><span class="elo-chip ' + (delta >= 0 ? 'up' : 'down') + '">能力分 ' + eloRes.playerBefore + ' → ' + eloRes.playerAfter + ' (' + (delta >= 0 ? '+' : '') + delta + ')</span><span class="elo-chip">题难分 ' + eloRes.itemBefore + ' → ' + eloRes.itemAfter + '</span></div>';
   }
-
   function stopWaveAnim() { if (state.waveAnimId) { cancelAnimationFrame(state.waveAnimId); state.waveAnimId = null; } }
-
   function startWaveAnim(canvasId) {
-    stopWaveAnim();
-    const canvas = $(canvasId); if (!canvas) return;
+    stopWaveAnim(); const canvas = $(canvasId); if (!canvas) return;
     const ctx = canvas.getContext('2d'); let phase = 0;
     function draw() {
       const w = canvas.width = canvas.clientWidth || 240, h = canvas.height = 42, speaking = Sound.isSpeaking(), bars = 32, step = w / bars;
@@ -355,14 +341,11 @@
   /* ==================== Launchers & Clean Home Screen ==================== */
   function loadScriptOnce(src) {
     return new Promise(function (resolve, reject) {
-      const s = document.createElement('script');
-      s.src = src; s.async = false;
-      s.onload = function () { resolve(); };
-      s.onerror = function () { reject(new Error('载入模块失败：' + src)); };
+      const s = document.createElement('script'); s.src = src; s.async = false;
+      s.onload = resolve; s.onerror = function () { reject(new Error('载入模块失败：' + src)); };
       (document.body || document.head || document.documentElement).appendChild(s);
     });
   }
-
   function ensureVocabModules() {
     if (global.SpireVocabTrainer && Array.isArray(global.SpireVocabBank)) return Promise.resolve();
     if (!state.vocabLoadPromise) {
@@ -372,16 +355,13 @@
     }
     return state.vocabLoadPromise;
   }
-
   function getCachedVocabStats() {
     if (global.SpireVocabTrainer) return global.SpireVocabTrainer.getStats();
-    try {
-      const parsed = JSON.parse(localStorage.getItem('synonym_spire_vocab_v1') || '{}');
-      return { totalWords: 1616, masteredCount: Object.keys((parsed && parsed.mastered) || {}).length };
-    } catch (e) { return { totalWords: 1616, masteredCount: 0 }; }
+    try { const p = JSON.parse(localStorage.getItem('synonym_spire_vocab_v1') || '{}'); return { totalWords: 1616, masteredCount: Object.keys((p && p.mastered) || {}).length }; } catch (e) { return { totalWords: 1616, masteredCount: 0 }; }
   }
 
   function openVocabTrainer(replaceHistory, initialSubTab) {
+    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
     const wantTab = initialSubTab === 'browse' ? 'browse' : 'practice';
@@ -409,6 +389,7 @@
   }
 
   function startClimbOrResume(forceNew, replaceHistory) {
+    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (!forceNew && state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) {
       if (UI.finishRun) { UI.finishRun(false); return; }
@@ -419,6 +400,7 @@
   }
 
   function startQuickPractice(mode, replaceHistory) {
+    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     const cleanMode = Engine.ROOM_META[mode] ? mode : 'listening_dictation';
     state.run = Engine.createQuickPracticeRun(cleanMode);
     if (UI.startQuickPracticeView) UI.startQuickPracticeView(cleanMode, Boolean(replaceHistory));
@@ -438,6 +420,7 @@
   ];
 
   function renderTitle(replaceHistory) {
+    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
@@ -452,23 +435,39 @@
       return '<button type="button" class="quick-mode-tile ' + skillCls + '" data-quick-mode="' + m.id + '"><span class="qm-name">' + Engine.escapeHtml(m.name) + '</span><span class="qm-desc">' + Engine.escapeHtml(m.desc) + '</span></button>';
     };
     const climbBtnText = hasSaved5 ? ('继续 5 关闯关（第 ' + (savedRun.floor || 1) + '/5 关）') : '开始 5 关闯关';
+    const dailyHeroHtml = (global.SpireDailyView && global.SpireDailyView.buildDailyHomeHeroHtml)
+      ? global.SpireDailyView.buildDailyHomeHeroHtml()
+      : '<header class="home-hero"><h1 class="title-h1">词境飞升</h1><p class="title-sub">国风雅思听读训练：答对真题即可出剑退敌、积累修为，答错自动记入错题本并定位弱项。</p></header>';
 
     $('stage').innerHTML =
       '<section class="title-stage"><div class="home-shell">' +
-        '<header class="home-hero"><h1 class="title-h1">词境飞升</h1><p class="title-sub">国风雅思听读训练：答对真题即可出剑退敌、积累修为，答错自动记入错题本并定位弱项。</p></header>' +
-        '<section class="home-block" aria-labelledby="quickPracticeHeading">' +
-          '<div class="home-block-head"><h2 id="quickPracticeHeading">自由选题直练</h2><span class="muted-note">点选任意雅思题型，1 秒直接做题（零血量压力，照常涨修为与记错题）</span></div>' +
-          '<div class="quick-group-label">雅思听力（3 类）</div><div class="quick-mode-grid cols-3">' + QUICK_MODES_LISTENING.map(function (m) { return renderModeBtn(m, 'skill-l'); }).join('') + '</div>' +
-          '<div class="quick-group-label" style="margin-top:14px;">雅思阅读（4 类）</div><div class="quick-mode-grid cols-4">' + QUICK_MODES_READING.map(function (m) { return renderModeBtn(m, 'skill-r'); }).join('') + '</div>' +
-        '</section>' +
-        '<div class="home-feature-row">' +
-          '<section class="home-block home-feature-card"><h2>5 关快节奏闯关</h2><p class="home-feature-desc">每局共 5 关（听读试炼 → 错题复仇 → 灵泉回血 → 首领战），约 5 分钟打完一局。答对出剑伤敌，答错扣气血。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="startRunBtn">' + Engine.escapeHtml(climbBtnText) + '</button>' + (hasSaved5 ? '<button type="button" class="ghost-btn" id="restartRunBtn">重新开局</button>' : '') + '</div></section>' +
-          '<section class="home-block home-feature-card"><h2>1616 核心词语音听写</h2><p class="home-feature-desc">播报英文发音并拼写单词；拼错闪现提示一次，直至拼对才进入下一词，夯实听力拼写基础（已掌握 ' + vocabStats.masteredCount + ' / ' + vocabStats.totalWords + ' 词）。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="openVocabFromTitleBtn">开始听写背词</button></div></section>' +
-        '</div>' +
-        '<footer class="home-status-bar"><span>当前修为：<strong>' + Engine.escapeHtml(rInfo.realm.name) + '</strong>（' + rInfo.xp + ' 修为） · 累计已答 ' + totalAnswered + ' 题 · 待复习错题 ' + meta.nemesisPool.length + ' 题</span><button type="button" class="text-link-btn" id="homeOpenCodexBtn">查看错题本与七维能力诊断 →</button></footer>' +
+        dailyHeroHtml +
+        '<details class="home-tools-drawer">' +
+          '<summary class="home-tools-summary"><span>自主练习工具箱（自由选 7 题型 · 5 关闯关 · 1616 词听写）</span><span class="muted-note">展开自选</span></summary>' +
+          '<div class="home-tools-body">' +
+            '<section class="home-block" aria-labelledby="quickPracticeHeading">' +
+              '<div class="home-block-head"><h2 id="quickPracticeHeading">自由选题直练</h2><span class="muted-note">点选任意雅思题型，1 秒直接做题</span></div>' +
+              '<div class="quick-group-label">雅思听力（3 类）</div><div class="quick-mode-grid cols-3">' + QUICK_MODES_LISTENING.map(function (m) { return renderModeBtn(m, 'skill-l'); }).join('') + '</div>' +
+              '<div class="quick-group-label" style="margin-top:14px;">雅思阅读（4 类）</div><div class="quick-mode-grid cols-4">' + QUICK_MODES_READING.map(function (m) { return renderModeBtn(m, 'skill-r'); }).join('') + '</div>' +
+            '</section>' +
+            '<div class="home-feature-row">' +
+              '<section class="home-block home-feature-card"><h2>整套听读限时模考</h2><p class="home-feature-desc">周六固定模考日推荐：听力+阅读严格限时整套作答，自动按模考 Band 校准七维 Elo。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="openMockFromTitleBtn">进入整套限时模考</button></div></section>' +
+              '<section class="home-block home-feature-card"><h2>阅读整篇限时（20 分钟/篇）</h2><p class="home-feature-desc">20 分钟整篇四题型限时测验，精准统计各题型正确率与耗时，自动优先排最弱题型。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="openTimedReadFromTitleBtn">开始 20 分钟整篇限时</button></div></section>' +
+            '</div>' +
+            '<div class="home-feature-row">' +
+              '<section class="home-block home-feature-card"><h2>丹青文试 · Task 1/2 限时写作与强制重修</h2><p class="home-feature-desc">20/40 分钟限时写作 → AI 官方四项打分与逐句改错 → 强制重写问题段，记录历次版本与分数曲线。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="openWritingFromTitleBtn">进入限时写作台</button></div></section>' +
+              '<section class="home-block home-feature-card"><h2>5 关闯关 & 1616 核心词听写</h2><p class="home-feature-desc">5 关快节奏斩妖闯关，或按 SM-2 与听力高频场景听写核心词（已掌握 ' + vocabStats.masteredCount + ' / ' + vocabStats.totalWords + ' 词）。</p><div class="home-card-actions"><button type="button" class="primary-btn" id="startRunBtn">' + Engine.escapeHtml(climbBtnText) + '</button>' + (hasSaved5 ? '<button type="button" class="ghost-btn" id="restartRunBtn">重新开局</button>' : '') + '<button type="button" class="ghost-btn" id="openVocabFromTitleBtn">听写背词</button></div></section>' +
+            '</div>' +
+          '</div>' +
+        '</details>' +
+        '<footer class="home-status-bar"><span>当前修为：<strong>' + Engine.escapeHtml(rInfo.realm.name) + '</strong>（' + rInfo.xp + ' 修为） · 累计已答 ' + totalAnswered + ' 题 · 待复习错题 ' + meta.nemesisPool.length + ' 题</span><button type="button" class="text-link-btn" id="homeOpenCodexBtn">查看错题本、自律周复盘与七维诊断 →</button></footer>' +
       '</div></section>';
 
+    if (global.SpireDailyView && global.SpireDailyView.bindDailyHomeEvents) global.SpireDailyView.bindDailyHomeEvents();
     document.querySelectorAll('[data-quick-mode]').forEach(function (btn) { btn.addEventListener('click', function () { Sound.SFX.click(); startQuickPractice(btn.getAttribute('data-quick-mode')); }); });
+    if ($('openMockFromTitleBtn') && UI.openMockExam) $('openMockFromTitleBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openMockExam(false); });
+    if ($('openTimedReadFromTitleBtn') && UI.openTimedReading) $('openTimedReadFromTitleBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openTimedReading(false); });
+    if ($('openWritingFromTitleBtn') && UI.openWritingStudio) $('openWritingFromTitleBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openWritingStudio(false); });
     $('startRunBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
     if ($('restartRunBtn')) $('restartRunBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(true); });
     $('openVocabFromTitleBtn').addEventListener('click', function () { Sound.SFX.click(); openVocabTrainer(); });
@@ -488,25 +487,18 @@
   }
 
   function openApiDialog() {
-    const dlg = $('apiDialog'); const cfg = API.loadConfig();
+    const dlg = $('apiDialog'), cfg = API.loadConfig();
     const isWeb = API.isStaticWebMode && API.isStaticWebMode();
     const activeProto = (isWeb && cfg.protocol === 'antigravity') ? 'gemini' : cfg.protocol;
     $('geminiModelPresets').innerHTML = API.GEMINI_MODELS.map(function (m) { return '<option value="' + m.value + '">' + Engine.escapeHtml(m.label) + '</option>'; }).join('');
     $('agyModelSelect').innerHTML = API.AGY_MODELS.map(function (m) { return '<option value="' + m.value + '">' + Engine.escapeHtml(m.label) + '</option>'; }).join('');
-    document.querySelectorAll('input[name="protocol"]').forEach(function (r) {
-      const optWrap = r.closest('.seg-opt');
-      if (r.value === 'antigravity' && optWrap) optWrap.hidden = isWeb;
-      r.checked = (r.value === activeProto);
-    });
+    document.querySelectorAll('input[name="protocol"]').forEach(function (r) { const w = r.closest('.seg-opt'); if (r.value === 'antigravity' && w) w.hidden = isWeb; r.checked = (r.value === activeProto); });
     $('apiKeyInput').value = cfg.apiKey; $('apiBaseUrlInput').value = cfg.baseUrl; $('apiModelInput').value = cfg.model;
     if ($('apiSessionOnlyCheck')) $('apiSessionOnlyCheck').checked = cfg.sessionOnlyKey !== false;
     $('agyModelSelect').value = cfg.agyModel || ''; $('targetBandSelect').value = cfg.targetBand || '6.5';
     $('customTopicInput').value = cfg.customTopic || ''; $('autoAiRoomsCheck').checked = Boolean(cfg.autoAiRooms);
-    $('apiTestMsg').hidden = true;
-    state.lastApiProto = activeProto;
-    state.lastApiHost = API.validateBaseUrl(cfg.baseUrl, activeProto).host || '';
-    syncProtocolFields(activeProto, false);
-    refreshApiUrlWarning();
+    $('apiTestMsg').hidden = true; state.lastApiProto = activeProto; state.lastApiHost = API.validateBaseUrl(cfg.baseUrl, activeProto).host || '';
+    syncProtocolFields(activeProto, false); refreshApiUrlWarning();
     if (dlg && !dlg.open) { pushModalHistory('apiDialog'); dlg.showModal(); }
   }
 
@@ -606,7 +598,12 @@
   }
 
   async function init() {
-    if (Engine.setStorageErrorHandler) Engine.setStorageErrorHandler(function (msg) { showToast(msg); });
+    if (Engine.setStorageErrorHandler) Engine.setStorageErrorHandler(showToast);
+    if (global.SpireSRS && global.SpireSRS.setStorageErrorHandler) global.SpireSRS.setStorageErrorHandler(showToast);
+    if (global.SpireDiscipline && global.SpireDiscipline.setStorageErrorHandler) global.SpireDiscipline.setStorageErrorHandler(showToast);
+    if (global.SpireWriting && global.SpireWriting.setStorageErrorHandler) global.SpireWriting.setStorageErrorHandler(showToast);
+    if (global.SpireDailyView && global.SpireDailyView.bindGlobalDailyDialogEvents) global.SpireDailyView.bindGlobalDailyDialogEvents();
+    if (global.SpireExamView && global.SpireExamView.bindGlobalExamEvents) global.SpireExamView.bindGlobalExamEvents();
     if (global.SpireTelemetry) global.SpireTelemetry.init();
     if (API.isStaticWebMode && API.isStaticWebMode()) {
       if ($('syncNotebookBtn')) $('syncNotebookBtn').hidden = true;

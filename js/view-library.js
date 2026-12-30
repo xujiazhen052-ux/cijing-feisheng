@@ -64,6 +64,8 @@
       bookSel.value = String(state.libSelectedBook);
 
       if (o.tab) state.libTab = o.tab;
+      state.libPendingAudioId = o.audioId || '';
+      state.libPendingSeekSec = Number(o.seekSec) || 0;
       renderLibraryView();
       if (!dlg.open) {
         if (UI.pushModalHistory) UI.pushModalHistory('audioDialog');
@@ -101,7 +103,12 @@
           return '<option value="' + Engine.escapeHtml(t.id) + '">' + Engine.escapeHtml(t.label) + ' — ' + Engine.escapeHtml(t.name) + '</option>';
         }).join('');
         $('audioTrackStatus').textContent = '《剑' + String(book.book) + '》已挂载 ' + tracks.length + ' 条原声音轨（全库共 ' + state.libraryBooks.length + ' 册）';
-        loadSelectedCambridgeTrack();
+        if (state.libPendingAudioId && tracks.some(function (t) { return t.id === state.libPendingAudioId; })) {
+          sel.value = state.libPendingAudioId;
+        }
+        loadSelectedCambridgeTrack(state.libPendingSeekSec || 0);
+        state.libPendingAudioId = '';
+        state.libPendingSeekSec = 0;
       }
       return;
     }
@@ -162,9 +169,20 @@
     }
   }
 
-  function loadSelectedCambridgeTrack() {
+  function loadSelectedCambridgeTrack(seekSec) {
     const id = $('cambridgeTrackSelect').value;
-    if (id) $('cambridgePlayer').src = '/api/audio/file?id=' + encodeURIComponent(id);
+    const player = $('cambridgePlayer');
+    if (id && player) {
+      player.src = '/api/audio/file?id=' + encodeURIComponent(id);
+      if (Number(seekSec) > 0) {
+        const target = Number(seekSec);
+        const onLoaded = function () {
+          player.removeEventListener('loadedmetadata', onLoaded);
+          try { player.currentTime = Math.min(target, Math.max(0, (player.duration || target) - 1)); player.play().catch(function () {}); } catch (e) {}
+        };
+        player.addEventListener('loadedmetadata', onLoaded);
+      }
+    }
   }
 
   function bindLibraryEvents() {
