@@ -70,10 +70,11 @@
       const s = Engine.getAnalyticsSummary();
       const cal = s.bandCalibration || { sampleCount: 0, listeningOffset: 0, readingOffset: 0 };
       const calTag = cal.sampleCount > 0 ? ('已模考校准 ×' + cal.sampleCount) : '未模考校准';
+      const fmtCalBand = function (b) { return (b && /^\d\.\d$/.test(b)) ? ('B' + b) : '样本不足'; };
       const kpiHtml =
         '<div class="analytics-kpi-grid">' +
-          '<div class="analytics-kpi"><div class="analytics-kpi-label">听力 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.listeningElo + ' · B' + Engine.escapeHtml(s.listeningCalibratedBand || '5.5') + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.listeningBand) + ' · 均时 ' + s.listeningAvgSec + 's</div></div>' +
-          '<div class="analytics-kpi"><div class="analytics-kpi-label">阅读 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.readingElo + ' · B' + Engine.escapeHtml(s.readingCalibratedBand || '5.5') + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.readingBand) + ' · 均时 ' + s.readingAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">听力 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.listeningElo + ' · ' + Engine.escapeHtml(fmtCalBand(s.listeningCalibratedBand)) + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.listeningBand) + ' · 均时 ' + s.listeningAvgSec + 's</div></div>' +
+          '<div class="analytics-kpi"><div class="analytics-kpi-label">阅读 Elo / 预估 Band</div><div class="analytics-kpi-val">' + s.readingElo + ' · ' + Engine.escapeHtml(fmtCalBand(s.readingCalibratedBand)) + '</div><div class="analytics-kpi-sub">综合估分 ' + Engine.escapeHtml(s.readingBand) + ' · 均时 ' + s.readingAvgSec + 's</div></div>' +
           '<div class="analytics-kpi"><div class="analytics-kpi-label">模考校准状态</div><div class="analytics-kpi-val">' + Engine.escapeHtml(calTag) + '</div><div class="analytics-kpi-sub">累计日志 ' + s.totalAttempts + ' 条 · 已校 ' + s.calibratedItems + ' 题</div></div>' +
           '<div class="analytics-kpi"><div class="analytics-kpi-label">超时作答占比</div><div class="analytics-kpi-val">' + s.overtimeRate + '%</div><div class="analytics-kpi-sub">支持导出 CSV / JSON 复盘</div></div>' +
         '</div>';
@@ -97,7 +98,7 @@
             '<div><span>最近模考成绩</span><strong>' + (lastMock ? ('L ' + lastMock.listeningBand.toFixed(1) + ' / R ' + lastMock.readingBand.toFixed(1)) : '暂无模考') + '</strong></div>' +
             '<div><span>Elo→Band 偏置</span><strong>' + (cal.sampleCount > 0 ? ('L ' + (cal.listeningOffset >= 0 ? '+' : '') + cal.listeningOffset + ' / R ' + (cal.readingOffset >= 0 ? '+' : '') + cal.readingOffset) : '待模考校准') + '</strong></div>' +
             '<div><span>最近 20 分阅读</span><strong>' + (lastTimedR ? (Math.round((lastTimedR.correct / Math.max(1, lastTimedR.total)) * 100) + '% · ' + Math.round(lastTimedR.elapsedSec / 60) + '分') : '暂无记录') + '</strong></div>' +
-            '<div><span>写作重修 Band</span><strong>' + (wSum && wSum.latestBand ? ('Band ' + wSum.latestBand.toFixed(1) + ' (' + wSum.totalEssays + '篇)') : '待首篇重修') + '</strong></div>' +
+            '<div><span>写作重修 Band</span><strong>' + (wSum && wSum.latestBand ? ((wSum.latestSource === 'ai' ? 'Band ' : '离线估算 ') + wSum.latestBand.toFixed(1) + ' (' + wSum.totalEssays + '篇)') : '待首篇重修') + '</strong></div>' +
           '</div>' +
         '</div>';
 
@@ -233,7 +234,7 @@
             '</div>' +
             '<div class="ab-metrics cols-4" style="margin-top:6px;">' +
               '<div><span>连续打卡</span><strong>' + wr.streak.currentDays + ' 天</strong></div>' +
-              '<div><span>本周打卡</span><strong>' + wr.streak.weekDone + '/7 天（' + wr.streak.weekRatePct + '%）</strong></div>' +
+              '<div><span>本周打卡</span><strong>' + wr.streak.weekDone + '/' + wr.streak.weekDaysElapsed + ' 天（' + wr.streak.weekRatePct + '%）</strong></div>' +
               '<div><span>本周护签符</span><strong>' + (wr.streak.shieldAvailable ? '可用 (1/1)' : '已用 (0/1)') + '</strong></div>' +
               '<div><span>近7天中断</span><strong>' + wr.totalInterruptions7d + ' 次</strong></div>' +
             '</div>' +

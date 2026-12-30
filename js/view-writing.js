@@ -35,22 +35,26 @@
     writingTimerId = setInterval(function () {
       if (state.view !== 'writing' && state.view !== 'daily') { stopWritingTimers(); return; }
       if (document.hidden || document.querySelector('dialog[open]')) return;
-      const st = Writing.loadStore();
-      const d = st.activeDraft;
-      if (!d || (d.phase !== 'draft' && d.phase !== 'rewrite')) return;
+      const d = Writing.getActiveDraft(activeMount.fromDaily);
+      if (!d || (d.phase !== 'draft' && d.phase !== 'rewrite') || d.timeLocked) return;
       const nextElapsed = (d.elapsedSec || 0) + 1;
-      const rem = Math.max(0, (d.timeLimitSec || 2400) - nextElapsed);
+      const limit = d.timeLimitSec || 2400;
+      const rem = Math.max(0, limit - nextElapsed);
       if ($('writingClockVal')) {
         $('writingClockVal').textContent = formatMmSs(rem);
         const badge = $('writingClockVal').closest('.exam-clock-badge');
         if (badge) badge.classList.toggle('urgent', rem <= 180);
       }
-      if (nextElapsed % 5 === 0 || rem === 0) {
-        Writing.updateActiveDraft({ elapsedSec: nextElapsed });
-      }
-      if (rem === 0 && nextElapsed === (d.timeLimitSec || 2400)) {
+      if (rem === 0) {
+        // Hard time-up lock: preserve text & prompt visibility, disable editing, allow submission!
+        Writing.updateActiveDraft({ elapsedSec: limit, timeLocked: true }, activeMount.fromDaily);
         Sound.SFX.alert();
-        UI.showToast('限时已到！请收束尾句并点击提交批改，切勿超时恋战。');
+        UI.showToast('限时已到，答卷已锁定！可继续审阅题干与正文并点击提交批改。');
+        renderStudio();
+        return;
+      }
+      if (nextElapsed % 5 === 0) {
+        Writing.updateActiveDraft({ elapsedSec: nextElapsed }, activeMount.fromDaily);
       }
     }, 1000);
   }
@@ -212,7 +216,9 @@
   function buildScorecardHtml(fb, taskType, labelPrefix) {
     if (!fb) return '';
     const trName = taskType === 'task1' ? '任务完成 (TA)' : '任务回应 (TR)';
-    const srcNote = fb.source === 'ai' ? 'AI 考官四项精批' : '本地规则初诊（配置右上角 AI 可启用深度考官精批）';
+    const isAi = fb.source === 'ai';
+    const srcNote = isAi ? 'AI 考官官方四项精批' : '离线估算（封顶 6.0，不计入正式写作水平；配置右上角 AI 获取官方精批）';
+    const bandLabel = isAi ? ('预估总分 Band <strong>' + fb.overallBand.toFixed(1) + '</strong>') : ('离线估算 Band <strong>' + fb.overallBand.toFixed(1) + '</strong>（封顶 6.0）');
     const editsHtml = (fb.sentenceEdits && fb.sentenceEdits.length)
       ? '<div class="writing-edits-list">' + fb.sentenceEdits.map(function (ed, idx) {
           return '<div class="writing-edit-item">' +
@@ -227,7 +233,7 @@
     return '<div class="writing-feedback-block">' +
       '<div class="writing-fb-top">' +
         '<div><strong>' + Engine.escapeHtml(labelPrefix || '官方四项评估结果') + '</strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(srcNote) + '</span></div>' +
-        '<div class="writing-overall-pill">预估总分 Band <strong>' + fb.overallBand.toFixed(1) + '</strong></div>' +
+        '<div class="writing-overall-pill">' + bandLabel + '</div>' +
       '</div>' +
       '<div class="writing-4grid">' +
         '<div class="writing-crit-box"><span>' + trName + '</span><strong>' + fb.scores.TR.toFixed(1) + '</strong></div>' +
@@ -243,8 +249,9 @@
 
   function buildStudioBodyHtml(draft, promptObj) {
     const remSec = Math.max(0, (draft.timeLimitSec || promptObj.timeLimitSec) - (draft.elapsedSec || 0));
+    const isLocked = Boolean(draft.timeLocked || remSec <= 0);
     const isTask1 = draft.taskType === 'task1';
-    const minDraftWords = isTask1 ? 60 : 80;
+    const minDraftWords = isTask1 ? Writing.MIN_DRAFT_WORDS.task1 : Writing.MIN_DRAFT_WORDS.task2;
     const targetWords = promptObj.minWords || (isTask1 ? 150 : 250);
     const v1Words = Writing.countWords(draft.v1Text);
     const v2Words = Writing.countWords(draft.v2Text);
@@ -294,19 +301,22 @@
 
     if (draft.phase === 'draft') {
       const apiReady = UI.isAiReady && UI.isAiReady();
+      const lockedBanner = isLocked
+        ? '<div class="writing-locked-banner">⏱ 限时已到，答卷已锁定（可继续对照题目审阅正文并提交批改，不可继续编辑）。</div>'
+        : '';
       return stepperHtml + selectorHtml +
         '<section class="encounter-desk">' +
-          headerBarHtml + promptCardHtml +
+          headerBarHtml + promptCardHtml + lockedBanner +
           '<div class="field-group" style="margin-top:14px;">' +
             '<div class="output-textarea-head">' +
               '<label class="field-label" for="writingV1Textarea">限时初稿（v1 · 自动保存，关闭重开不丢进度）</label>' +
               '<span class="muted-note" id="writingV1Count">当前词数：<strong>' + v1Words + '</strong> / 建议目标 ' + targetWords + ' 词（至少 ' + minDraftWords + ' 词提交批改）</span>' +
             '</div>' +
-            '<textarea id="writingV1Textarea" class="text-input output-textarea" rows="11" placeholder="' + (isTask1 ? '建议四段：1. 改写题干 2. 核心趋势 Overview 3. 分组细节对比段A 4. 分组细节对比段B…' : '建议四段：1. 引言亮明立场 2. 主体段一（主题句+因果+例子） 3. 主体段二（让步/反面论证） 4. 结论重申…') + '">' + Engine.escapeHtml(draft.v1Text) + '</textarea>' +
+            '<textarea id="writingV1Textarea" class="text-input output-textarea" rows="11"' + (isLocked ? ' readonly' : '') + ' placeholder="' + (isTask1 ? '建议四段：1. 改写题干 2. 核心趋势 Overview 3. 分组细节对比段A 4. 分组细节对比段B…' : '建议四段：1. 引言亮明立场 2. 主体段一（主题句+因果+例子） 3. 主体段二（让步/反面论证） 4. 结论重申…') + '">' + Engine.escapeHtml(draft.v1Text) + '</textarea>' +
           '</div>' +
           '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;align-items:center;">' +
             (!apiReady ? '<button type="button" class="ghost-btn" id="writingConfigAiBtn">配置 AI 考官批改接口</button>' : '') +
-            '<button type="button" class="primary-btn" id="submitV1Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在按官方四项标准精批…' : (apiReady ? '提交初稿 · AI 官方四项打分与逐句改错' : '提交初稿 · 四项打分与逐句精诊')) + '</button>' +
+            '<button type="button" class="primary-btn" id="submitV1Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在按官方四项标准精批…' : (apiReady ? '提交初稿 · AI 官方四项打分与逐句改错' : '提交初稿 · 离线四项估算与逐句初诊')) + '</button>' +
           '</div>' +
         '</section>';
     }
@@ -337,21 +347,24 @@
         '</div>';
       }).join('');
 
+      const lockedBannerV2 = isLocked
+        ? '<div class="writing-locked-banner">⏱ 限时已到，重修稿已锁定（可继续对照批改审阅并提交复评，不可继续编辑）。</div>'
+        : '';
       return stepperHtml +
         '<section class="encounter-desk">' +
-          headerBarHtml +
+          headerBarHtml + lockedBannerV2 +
           '<div class="writing-rewrite-grid">' +
             '<aside class="writing-ref-pane">' +
-              '<h3>初稿批改对照（v1 · Band ' + draft.v1Feedback.overallBand.toFixed(1) + '）</h3>' +
+              '<h3>初稿批改对照（v1 · ' + (draft.v1Feedback.source === 'ai' ? '' : '离线估算 ') + 'Band ' + draft.v1Feedback.overallBand.toFixed(1) + '）</h3>' +
               '<p class="muted-note" style="margin:0 0 10px;">' + Engine.escapeHtml(draft.v1Feedback.problemParagraphTip) + '</p>' +
               editCardsHtml +
             '</aside>' +
             '<div class="writing-editor-pane">' +
               '<div class="output-textarea-head">' +
-                '<label class="field-label" for="writingV2Textarea">强制重修稿（v2 · 改写问题句与问题段落）</label>' +
+                '<label class="field-label" for="writingV2Textarea">强制重修稿（v2 · 必须真正修改左侧标出的原错误句）</label>' +
                 '<span class="muted-note" id="writingV2Stats">词数 <strong>' + v2Words + '</strong>（≥' + minRew + '）· 已实质改动 <strong>' + revStats.changedWords + '</strong> 词</span>' +
               '</div>' +
-              '<textarea id="writingV2Textarea" class="text-input output-textarea" rows="13" placeholder="已为你载入初稿便于直接修改，请对照左侧逐句批改认真重写问题句与问题段落…">' + Engine.escapeHtml(draft.v2Text) + '</textarea>' +
+              '<textarea id="writingV2Textarea" class="text-input output-textarea" rows="13"' + (isLocked ? ' readonly' : '') + ' placeholder="已为你载入初稿便于直接修改，请对照左侧逐句批改认真重写标出的问题句与问题段落…">' + Engine.escapeHtml(draft.v2Text) + '</textarea>' +
               '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
                 '<button type="button" class="ghost-btn" id="backToFeedbackBtn">← 回看完整批改</button>' +
                 '<button type="button" class="primary-btn" id="submitV2Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在复评重修稿…' : (activeMount.fromDaily ? '提交重修稿 · 完成今日写作并打卡 ✓' : '提交重修稿 · 复评并记入成长曲线 ✓')) + '</button>' +
@@ -384,9 +397,10 @@
           const v1 = es.versions[0];
           const v2 = es.versions[es.versions.length - 1];
           const deltaStr = es.improvedDelta > 0 ? ('+' + es.improvedDelta.toFixed(1)) : es.improvedDelta.toFixed(1);
+          const offTag = es.latestSource === 'ai' ? '' : ' · 离线估算';
           return '<details class="writing-history-item">' +
             '<summary class="writing-history-sum">' +
-              '<div><strong>' + Engine.escapeHtml(es.promptTitle) + '</strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(es.date) + ' · ' + (es.taskType === 'task1' ? 'Task 1' : 'Task 2') + '</span></div>' +
+              '<div><strong>' + Engine.escapeHtml(es.promptTitle) + '</strong><span class="muted-note" style="margin-left:8px;">' + Engine.escapeHtml(es.date) + ' · ' + (es.taskType === 'task1' ? 'Task 1' : 'Task 2') + offTag + '</span></div>' +
               '<span class="writing-hist-band">v1 <strong>' + v1.band.toFixed(1) + '</strong> → v2 <strong>' + v2.band.toFixed(1) + '</strong>（' + deltaStr + '）</span>' +
             '</summary>' +
             '<div class="writing-compare-grid">' +
@@ -452,10 +466,17 @@
   }
 
   function bindStudioEvents(draft, promptObj) {
+    const confirmDraftDiscard = function () {
+      const liveText = ($('writingV1Textarea') ? $('writingV1Textarea').value : draft.v1Text) || '';
+      if (!liveText.trim()) return true;
+      return window.confirm('切换题型或题目将开启新草稿（原草稿会自动转存至过期备份），确定切换吗？');
+    };
+
     document.querySelectorAll('[data-wr-type]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const nextType = btn.getAttribute('data-wr-type');
         if (nextType === draft.taskType) return;
+        if (!confirmDraftDiscard()) return;
         Sound.SFX.click();
         Writing.getOrCreateDraft({ taskType: nextType, forceNew: true, fromDaily: false });
         renderStudio();
@@ -464,7 +485,13 @@
 
     if ($('writingPromptSelect')) {
       $('writingPromptSelect').addEventListener('change', function () {
-        Writing.getOrCreateDraft({ taskType: draft.taskType, promptId: $('writingPromptSelect').value, forceNew: true, fromDaily: false });
+        const nextId = $('writingPromptSelect').value;
+        if (nextId === draft.promptId) return;
+        if (!confirmDraftDiscard()) {
+          $('writingPromptSelect').value = draft.promptId;
+          return;
+        }
+        Writing.getOrCreateDraft({ taskType: draft.taskType, promptId: nextId, forceNew: true, fromDaily: false });
         renderStudio();
       });
     }
@@ -476,14 +503,15 @@
     const v1Ta = $('writingV1Textarea');
     if (v1Ta) {
       v1Ta.addEventListener('input', function () {
+        if (draft.timeLocked) return;
         const wc = Writing.countWords(v1Ta.value);
-        const minDraft = draft.taskType === 'task1' ? 60 : 80;
+        const minDraft = draft.taskType === 'task1' ? Writing.MIN_DRAFT_WORDS.task1 : Writing.MIN_DRAFT_WORDS.task2;
         const target = promptObj.minWords || (draft.taskType === 'task1' ? 150 : 250);
         if ($('writingV1Count')) $('writingV1Count').innerHTML = '当前词数：<strong>' + wc + '</strong> / 建议目标 ' + target + ' 词（至少 ' + minDraft + ' 词提交批改）';
         if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '保存中…';
         if (draftSaveDebounce) clearTimeout(draftSaveDebounce);
         draftSaveDebounce = setTimeout(function () {
-          Writing.updateActiveDraft({ v1Text: v1Ta.value });
+          Writing.updateActiveDraft({ v1Text: v1Ta.value }, activeMount.fromDaily);
           if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '已自动保存 ✓';
         }, 400);
       });
@@ -493,13 +521,12 @@
       $('submitV1Btn').addEventListener('click', async function () {
         if (gradingInFlight) return;
         const text = v1Ta ? v1Ta.value.trim() : (draft.v1Text || '').trim();
-        const minW = draft.taskType === 'task1' ? 60 : 80;
-        const wc = Writing.countWords(text);
-        if (wc < minW) {
-          UI.showToast('初稿请至少写出 ' + minW + ' 词（当前 ' + wc + ' 词），完整成段后再提交精批。');
+        const draftCheck = Writing.validateDraftSubmission(text, draft.taskType);
+        if (!draftCheck.ok) {
+          UI.showToast(draftCheck.error);
           return;
         }
-        Writing.updateActiveDraft({ v1Text: text });
+        Writing.updateActiveDraft({ v1Text: text }, activeMount.fromDaily);
         gradingInFlight = true;
         renderStudio();
         const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -508,7 +535,8 @@
           const fb = await Writing.gradeEssay(draft.taskType, promptObj, text, false, null, ac ? ac.signal : undefined);
           gradingInFlight = false;
           gradingAbort = null;
-          Writing.updateActiveDraft({ v1Text: text, v1Feedback: fb, phase: 'feedback' });
+          // Unlock timer for rewrite stage with fresh remaining buffer if original draft hit timeLocked
+          Writing.updateActiveDraft({ v1Text: text, v1Feedback: fb, phase: 'feedback', timeLocked: false }, activeMount.fromDaily);
           Sound.SFX.hit(3);
           renderStudio();
         } catch (err) {
@@ -523,9 +551,10 @@
     if ($('enterRewriteBtn')) {
       $('enterRewriteBtn').addEventListener('click', function () {
         Sound.SFX.click();
-        const cur = Writing.loadStore().activeDraft || draft;
+        const cur = Writing.getActiveDraft(activeMount.fromDaily) || draft;
         const seedV2 = cur.v2Text && cur.v2Text.trim() ? cur.v2Text : cur.v1Text;
-        Writing.updateActiveDraft({ phase: 'rewrite', v2Text: seedV2 });
+        // Start a fresh rewrite timer so v1 time-up lock never softlocks mandatory rewrite!
+        Writing.updateActiveDraft({ phase: 'rewrite', v2Text: seedV2, elapsedSec: 0, timeLocked: false }, activeMount.fromDaily);
         renderStudio();
       });
     }
@@ -533,7 +562,7 @@
     if ($('backToFeedbackBtn')) {
       $('backToFeedbackBtn').addEventListener('click', function () {
         Sound.SFX.click();
-        Writing.updateActiveDraft({ phase: 'feedback' });
+        Writing.updateActiveDraft({ phase: 'feedback' }, activeMount.fromDaily);
         renderStudio();
       });
     }
@@ -541,12 +570,13 @@
     const v2Ta = $('writingV2Textarea');
     if (v2Ta) {
       v2Ta.addEventListener('input', function () {
+        if (draft.timeLocked) return;
         const st = Writing.computeRevisionStats(draft.v1Text, v2Ta.value);
         const minRew = draft.taskType === 'task1' ? 75 : 95;
         if ($('writingV2Stats')) $('writingV2Stats').innerHTML = '词数 <strong>' + st.wordCountV2 + '</strong>（≥' + minRew + '）· 已实质改动 <strong>' + st.changedWords + '</strong> 词';
         if (draftSaveDebounce) clearTimeout(draftSaveDebounce);
         draftSaveDebounce = setTimeout(function () {
-          Writing.updateActiveDraft({ v2Text: v2Ta.value });
+          Writing.updateActiveDraft({ v2Text: v2Ta.value }, activeMount.fromDaily);
           if ($('writingAutosaveState')) $('writingAutosaveState').textContent = '重修稿已自动保存 ✓';
         }, 400);
       });
@@ -555,14 +585,14 @@
     if ($('submitV2Btn')) {
       $('submitV2Btn').addEventListener('click', async function () {
         if (gradingInFlight) return;
-        const cur = Writing.loadStore().activeDraft || draft;
+        const cur = Writing.getActiveDraft(activeMount.fromDaily) || draft;
         const textV2 = v2Ta ? v2Ta.value.trim() : (cur.v2Text || '').trim();
-        const check = Writing.validateRewriteSubmission(cur.v1Text, textV2, cur.taskType);
+        const check = Writing.validateRewriteSubmission(cur.v1Text, textV2, cur.taskType, cur.v1Feedback);
         if (!check.ok) {
           UI.showToast(check.error);
           return;
         }
-        Writing.updateActiveDraft({ v2Text: textV2 });
+        Writing.updateActiveDraft({ v2Text: textV2 }, activeMount.fromDaily);
         gradingInFlight = true;
         renderStudio();
         const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -571,8 +601,14 @@
           const fb2 = await Writing.gradeEssay(cur.taskType, promptObj, textV2, true, cur.v1Feedback, ac ? ac.signal : undefined);
           gradingInFlight = false;
           gradingAbort = null;
-          const updated = Writing.updateActiveDraft({ v2Text: textV2, v2Feedback: fb2, phase: 'done' }).draft;
-          Writing.archiveCompletedEssay(updated);
+          const upRes = Writing.updateActiveDraft({ v2Text: textV2, v2Feedback: fb2, phase: 'done' }, activeMount.fromDaily);
+          const updated = upRes && upRes.draft ? upRes.draft : Object.assign({}, cur, { v2Text: textV2, v2Feedback: fb2, phase: 'done' });
+          const arc = Writing.archiveCompletedEssay(updated);
+          if (!arc.ok) {
+            UI.showToast('重修存档写入失败，请先复制作文内容并清理浏览器存储空间后重试。');
+            renderStudio();
+            return;
+          }
 
           // Anti-farm XP reward + Daily Task Check-in integration!
           const rf = Discipline ? Discipline.evaluateReward({ itemKey: 'writing:' + cur.promptId + ':' + cur.date, date: cur.date, commit: true }) : { factor: 1 };
@@ -586,16 +622,28 @@
               promptId: cur.promptId,
               v2Band: fb2.overallBand,
               v1Band: cur.v1Feedback ? cur.v1Feedback.overallBand : fb2.overallBand,
+              source: fb2.source,
+              rewriteCompleted: true,
               wordCount: Writing.countWords(textV2),
               earnedXp: earnedXp,
               date: cur.date
             });
-            if (fin && fin.bonusXp > 0) UI.awardCultivation(fin.bonusXp, false);
+            const bonusTotal = (fin && fin.ok) ? ((fin.bonusXp || 0) + (fin.restoredHeldXp || 0)) : 0;
+            if (bonusTotal > 0) UI.awardCultivation(bonusTotal, false);
+            if (fin && fin.needsSpeaking && global.SpireDailyView && global.SpireDailyView.renderActiveDailyStage) {
+              UI.showToast('写口双练第 1/2 步写作重修完成！继续完成口语输出即可打卡');
+              global.SpireDailyView.renderActiveDailyStage();
+              return;
+            }
             if (fin && fin.planCompleted && UI.leaveFocusChrome && UI.renderDailyReportView) {
-              UI.showToast('重修成卷！预估 Band ' + fb2.overallBand.toFixed(1) + '，今日修行已全部打卡完成！');
+              UI.showToast('重修成卷！' + (fb2.source === 'ai' ? '' : '离线估算 ') + 'Band ' + fb2.overallBand.toFixed(1) + '，今日修行已全部打卡完成！');
               UI.leaveFocusChrome();
               UI.renderDailyReportView(fin.report);
               return;
+            }
+            if (fin && fin.fastRushPending) {
+              const remMin = Math.max(1, Math.ceil((fin.fastRushRemainingSec || 60) / 60));
+              UI.showToast('重修已完成！有效专注还差约 ' + remMin + ' 分钟满门槛后自动补打卡（已保留半数题目修为）');
             }
           } else {
             UI.showToast('重修成卷！已归档版本对比并更新写作分数曲线（+' + earnedXp + ' 修为）');

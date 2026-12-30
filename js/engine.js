@@ -170,6 +170,7 @@
       timedReadingHistory: [],
       itemRatings: {},
       attemptLog: [],
+      pendingErrorTags: [],
       recentItemIds: [],
       nemesisPool: [],
       paraphraseArchive: []
@@ -188,6 +189,29 @@
     if (storageErrorHandler && (now - lastStorageWarnAt > 8000)) {
       lastStorageWarnAt = now;
       try { storageErrorHandler(reason); } catch (e) {}
+    }
+  }
+
+  function formatLocalDateKey(dateObj) {
+    const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function backupCorruptStorage(key, rawValue) {
+    if (!key || typeof rawValue !== 'string' || !rawValue.trim()) return false;
+    try {
+      const backupKey = String(key) + '_corrupt_backup';
+      const payload = JSON.stringify({
+        backedUpAt: new Date().toISOString(),
+        sourceKey: String(key),
+        raw: rawValue.slice(0, 200000)
+      });
+      localStorage.setItem(backupKey, payload);
+      notifyStorageError('检测到存档数据异常（' + key + '），已将原始数据备份至 ' + backupKey + ' 后安全恢复默认值。');
+      return true;
+    } catch (e) {
+      notifyStorageError('检测到存档数据异常（' + key + '），尝试备份原始数据受限，已安全恢复默认值。');
+      return false;
     }
   }
 
@@ -339,11 +363,11 @@
           examType: m.examType === 'half' ? 'half' : 'full',
           listeningCorrect: Math.round(clampNum(m.listeningCorrect, 0, 40, 0)),
           listeningTotal: Math.round(clampNum(m.listeningTotal, 1, 40, 10)),
-          listeningBand: Number(clampNum(m.listeningBand, 4.0, 9.0, 5.5).toFixed(1)),
+          listeningBand: Number(clampNum(m.listeningBand, 0.0, 9.0, 0.0).toFixed(1)),
           readingCorrect: Math.round(clampNum(m.readingCorrect, 0, 40, 0)),
           readingTotal: Math.round(clampNum(m.readingTotal, 1, 40, 10)),
-          readingBand: Number(clampNum(m.readingBand, 4.0, 9.0, 5.5).toFixed(1)),
-          overallBand: Number(clampNum(m.overallBand, 4.0, 9.0, 5.5).toFixed(1)),
+          readingBand: Number(clampNum(m.readingBand, 0.0, 9.0, 0.0).toFixed(1)),
+          overallBand: Number(clampNum(m.overallBand, 0.0, 9.0, 0.0).toFixed(1)),
           durationSec: Math.round(clampNum(m.durationSec, 0, 14400, 0))
         };
       });
@@ -381,6 +405,25 @@
     base.attemptLog = Array.isArray(parsed.attemptLog)
       ? parsed.attemptLog.filter(function (x) { return x && typeof x === 'object' && typeof x.mode === 'string'; }).slice(0, 400)
       : [];
+    if (Array.isArray(parsed.pendingErrorTags)) {
+      const seenPending = new Set();
+      base.pendingErrorTags = parsed.pendingErrorTags.filter(function (x) {
+        if (!x || typeof x !== 'object' || typeof x.attemptId !== 'string' || !x.attemptId.trim()) return false;
+        if (seenPending.has(x.attemptId)) return false;
+        seenPending.add(x.attemptId);
+        return true;
+      }).slice(0, 50).map(function (x) {
+        return {
+          attemptId: String(x.attemptId).slice(0, 80),
+          mode: String(x.mode || 'listening_dictation').slice(0, 32),
+          itemId: String(x.itemId || '').slice(0, 80),
+          label: String(x.label || x.itemId || '未标注错题').slice(0, 80),
+          userAnswer: String(x.userAnswer || '').slice(0, 80),
+          correctAnswer: String(x.correctAnswer || '').slice(0, 80),
+          ts: String(x.ts || '')
+        };
+      });
+    }
     base.recentItemIds = Array.isArray(parsed.recentItemIds)
       ? parsed.recentItemIds.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 40)
       : [];
@@ -404,8 +447,10 @@
           if (i > 0) saveMeta(clean); // Migrate recovered v2/v1 archive cleanly to v3
           return clean;
         }
+        backupCorruptStorage(keys[i], raw);
       } catch (e) {
-        // Corrupted archive in newer key: fall through to older backup key (v2/v1)
+        // Back up corrupted archive to an independent key BEFORE falling back / overwriting
+        backupCorruptStorage(keys[i], raw);
       }
     }
     return defaultMeta();
@@ -584,7 +629,10 @@
     run.visitedIds = Array.isArray(run.visitedIds)
       ? run.visitedIds.filter(function (x) { return typeof x === 'string' && Boolean(nodeById[x]); })
       : [];
-    run.usedIds = Array.isArray(run.usedIds) ? run.usedIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    const legacyUsed = Array.isArray(run.usedItemIds) ? run.usedItemIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    const curUsed = Array.isArray(run.usedIds) ? run.usedIds.filter(function (x) { return typeof x === 'string'; }) : [];
+    run.usedIds = Array.from(new Set(curUsed.concat(legacyUsed)));
+    delete run.usedItemIds;
     run.relics = Array.isArray(run.relics) ? run.relics : [];
     run.potions = Array.isArray(run.potions) ? run.potions : [];
     run.deck = Array.isArray(run.deck) ? run.deck : [];
@@ -605,11 +653,14 @@
   }
 
   function loadRun() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(RUN_KEY);
+      raw = localStorage.getItem(RUN_KEY);
       if (!raw) return null;
-      return validateRunStructure(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      return validateRunStructure(parsed);
     } catch (e) {
+      if (raw) backupCorruptStorage(RUN_KEY, raw);
       return null;
     }
   }
@@ -693,7 +744,10 @@
     const meta = loadMeta();
     const before = getRealmInfo(meta.cultivationXp).realm;
     meta.cultivationXp = (meta.cultivationXp || 0) + gain;
-    saveMeta(meta);
+    const saveRes = saveMeta(meta);
+    if (!saveRes || !saveRes.ok) {
+      return { gain: 0, saveFailed: true, brokeThrough: false, realm: before, info: getRealmInfo(before.minXp) };
+    }
 
     if (run && run.runStats) {
       run.runStats.xpGained = (run.runStats.xpGained || 0) + gain;
@@ -736,15 +790,17 @@
 
   function rawScoreToIeltsBand(correct, total, skill) {
     const tot = Math.max(1, Number(total) || 1);
-    const scaled40 = Math.round((Math.max(0, Math.min(tot, Number(correct) || 0)) / tot) * 40);
-    // Official IELTS Listening & Academic Reading raw-40 conversion tables
+    const c = Math.max(0, Math.min(tot, Number(correct) || 0));
+    if (c === 0) return 0.0;
+    const scaled40 = Math.round((c / tot) * 40);
+    // Official IELTS Listening & Academic Reading raw-40 conversion tables including realistic low bands
     const table = skill === 'reading'
-      ? [[39, 9.0], [37, 8.5], [35, 8.0], [33, 7.5], [30, 7.0], [27, 6.5], [23, 6.0], [19, 5.5], [15, 5.0], [13, 4.5], [10, 4.0]]
-      : [[39, 9.0], [37, 8.5], [35, 8.0], [32, 7.5], [30, 7.0], [26, 6.5], [23, 6.0], [18, 5.5], [16, 5.0], [13, 4.5], [10, 4.0]];
+      ? [[39, 9.0], [37, 8.5], [35, 8.0], [33, 7.5], [30, 7.0], [27, 6.5], [23, 6.0], [19, 5.5], [15, 5.0], [13, 4.5], [10, 4.0], [8, 3.5], [6, 3.0], [4, 2.5], [2, 2.0], [1, 1.0]]
+      : [[39, 9.0], [37, 8.5], [35, 8.0], [32, 7.5], [30, 7.0], [26, 6.5], [23, 6.0], [18, 5.5], [16, 5.0], [13, 4.5], [10, 4.0], [8, 3.5], [6, 3.0], [4, 2.5], [2, 2.0], [1, 1.0]];
     for (let i = 0; i < table.length; i++) {
       if (scaled40 >= table[i][0]) return table[i][1];
     }
-    return 4.0;
+    return 1.0;
   }
 
   function getCalibrationOffset(skill, metaOverride) {
@@ -759,7 +815,7 @@
   function eloToBand(elo, skill, metaOverride) {
     const offset = skill ? getCalibrationOffset(skill, metaOverride) : 0;
     const raw = 5.5 + ((Number(elo) || 1200) - 1200) / 200 + offset;
-    const clamped = Math.max(4.0, Math.min(9.0, raw));
+    const clamped = Math.max(1.0, Math.min(9.0, raw));
     return (Math.round(clamped * 2) / 2).toFixed(1);
   }
 
@@ -773,30 +829,37 @@
     return bandToElo(fallbackBand || 6.0);
   }
 
-  // Require >= 5 real questions before reporting a Band; blend mock-calibrated Elo + Bayesian-smoothed accuracy
+  // Require >= 5 real questions before reporting a Band; apply calibration offset ONCE cleanly (zero double-counting)
   function estimateBand(correct, total, eloOverride, skill, metaOverride) {
     const n = Number(total) || 0;
     if (n < 5) return '待测(' + n + '/5)';
-    const c = Number(correct) || 0;
+    const c = Math.max(0, Math.min(n, Number(correct) || 0));
+    if (c === 0) return '1.0';
     // Bayesian prior anchored at 55% (Band ~6.0) with pseudo-count 4 so small samples never spike
     const smoothed = (c + 2.2) / (n + 4);
-    let accBand = 5.0;
+    let accBand = 3.0;
     if (smoothed >= 0.90) accBand = 8.0;
     else if (smoothed >= 0.83) accBand = 7.5;
     else if (smoothed >= 0.75) accBand = 7.0;
     else if (smoothed >= 0.66) accBand = 6.5;
     else if (smoothed >= 0.56) accBand = 6.0;
     else if (smoothed >= 0.45) accBand = 5.5;
+    else if (smoothed >= 0.35) accBand = 5.0;
+    else if (smoothed >= 0.25) accBand = 4.5;
+    else if (smoothed >= 0.18) accBand = 4.0;
+    else if (smoothed >= 0.10) accBand = 3.5;
     if (typeof eloOverride === 'number') {
       const offset = skill ? getCalibrationOffset(skill, metaOverride) : 0;
-      const eloBand = 5.5 + (eloOverride - 1200) / 200 + offset;
-      const blended = Math.max(4.0, Math.min(9.0, accBand * 0.45 + eloBand * 0.55));
-      return (Math.round(blended * 2) / 2).toFixed(1);
+      const rawEloBand = 5.5 + (eloOverride - 1200) / 200;
+      // Blend uncalibrated signals first, then add residual mock calibration offset ONCE (prevents double-counting)
+      const uncalibrated = accBand * 0.45 + rawEloBand * 0.55;
+      const calibrated = Math.max(1.0, Math.min(9.0, uncalibrated + offset * 0.55));
+      return (Math.round(calibrated * 2) / 2).toFixed(1);
     }
     return accBand.toFixed(1);
   }
 
-  // Calibrate Elo -> Band mapping using real strictly timed Full/Half Mock Exam results
+  // Calibrate Elo -> Band mapping using real strictly timed Full/Half Mock Exam results (recomputed against current raw Elo to prevent double-counting)
   function recordMockCalibration(result) {
     const r = result || {};
     const meta = loadMeta();
@@ -809,22 +872,9 @@
     const rBand = rawScoreToIeltsBand(rCor, rTot, 'reading');
     const overallBand = Math.round(((lBand + rBand) / 2) * 2) / 2;
 
-    const rawLEloBand = 5.5 + ((Number(meta.elo.listening) || 1200) - 1200) / 200;
-    const rawREloBand = 5.5 + ((Number(meta.elo.reading) || 1200) - 1200) / 200;
-    const sampleLOff = clampNum(lBand - rawLEloBand, -1.5, 1.5, 0);
-    const sampleROff = clampNum(rBand - rawREloBand, -1.5, 1.5, 0);
-
-    const cal = meta.bandCalibration || { listeningOffset: 0, readingOffset: 0, sampleCount: 0, lastCalibratedAt: '' };
-    const alpha = cal.sampleCount === 0 ? 0.75 : 0.45;
-    cal.listeningOffset = Number(clampNum(cal.listeningOffset * (1 - alpha) + sampleLOff * alpha, -1.5, 1.5, 0).toFixed(2));
-    cal.readingOffset = Number(clampNum(cal.readingOffset * (1 - alpha) + sampleROff * alpha, -1.5, 1.5, 0).toFixed(2));
-    cal.sampleCount = (cal.sampleCount || 0) + 1;
-    cal.lastCalibratedAt = new Date().toISOString().slice(0, 10);
-    meta.bandCalibration = cal;
-
     const entry = {
       id: 'mock_' + Date.now().toString(36),
-      date: r.date || new Date().toISOString().slice(0, 10),
+      date: r.date || formatLocalDateKey(new Date()),
       examType: r.examType === 'half' ? 'half' : 'full',
       listeningCorrect: lCor,
       listeningTotal: lTot,
@@ -838,6 +888,30 @@
     if (!Array.isArray(meta.mockHistory)) meta.mockHistory = [];
     meta.mockHistory.unshift(entry);
     if (meta.mockHistory.length > 30) meta.mockHistory.length = 30;
+
+    // Recompute residual offset directly from recency-weighted recent mock bands minus CURRENT uncalibrated Elo band
+    // so as Elo catches up across exams, residual offset naturally decays toward 0 instead of double-counting!
+    const recent = meta.mockHistory.slice(0, 5);
+    let wSum = 0, wL = 0, wR = 0;
+    recent.forEach(function (mh, idx) {
+      const w = Math.pow(0.65, idx);
+      wSum += w;
+      wL += mh.listeningBand * w;
+      wR += mh.readingBand * w;
+    });
+    const avgMockL = wSum > 0 ? (wL / wSum) : lBand;
+    const avgMockR = wSum > 0 ? (wR / wSum) : rBand;
+    const rawLEloBand = 5.5 + ((Number(meta.elo.listening) || 1200) - 1200) / 200;
+    const rawREloBand = 5.5 + ((Number(meta.elo.reading) || 1200) - 1200) / 200;
+    const damp = recent.length === 1 ? 0.75 : 0.85;
+
+    const cal = {
+      listeningOffset: Number(clampNum((avgMockL - rawLEloBand) * damp, -1.5, 1.5, 0).toFixed(2)),
+      readingOffset: Number(clampNum((avgMockR - rawREloBand) * damp, -1.5, 1.5, 0).toFixed(2)),
+      sampleCount: Math.max(recent.length, ((meta.bandCalibration && meta.bandCalibration.sampleCount) || 0) + 1),
+      lastCalibratedAt: formatLocalDateKey(new Date())
+    };
+    meta.bandCalibration = cal;
     const saveRes = saveMeta(meta);
     return { ok: saveRes.ok, entry: entry, calibration: cal };
   }
@@ -846,7 +920,7 @@
     const s = session || {};
     const meta = loadMeta();
     const entry = {
-      date: s.date || new Date().toISOString().slice(0, 10),
+      date: s.date || formatLocalDateKey(new Date()),
       title: String(s.title || '阅读限时整篇').slice(0, 60),
       correct: Math.max(0, Math.round(Number(s.correct) || 0)),
       total: Math.max(1, Math.round(Number(s.total) || 1)),
@@ -959,6 +1033,21 @@
     meta.attemptLog.unshift(logEntry);
     if (meta.attemptLog.length > 400) meta.attemptLog.length = 400;
 
+    // Persist untagged wrong attempt into pending error-cause queue so refresh/navigation cannot bypass attribution
+    if (!correct && !info.skipPendingTag) {
+      if (!Array.isArray(meta.pendingErrorTags)) meta.pendingErrorTags = [];
+      meta.pendingErrorTags.unshift({
+        attemptId: attemptId,
+        mode: modeKey,
+        itemId: String(info.itemKey || info.itemId || ''),
+        label: String(info.sourceTag || info.itemKey || modeKey).slice(0, 80),
+        userAnswer: String(info.userAnswer || '').slice(0, 80),
+        correctAnswer: String(info.correctAnswer || '').slice(0, 80),
+        ts: logEntry.ts
+      });
+      if (meta.pendingErrorTags.length > 50) meta.pendingErrorTags.length = 50;
+    }
+
     saveMeta(meta);
     if (global.SpireTelemetry && typeof global.SpireTelemetry.recordAttemptEvent === 'function') {
       try { global.SpireTelemetry.recordAttemptEvent(logEntry); } catch (e) {}
@@ -989,19 +1078,49 @@
     };
   }
 
+  function addPendingErrorTag(entry) {
+    if (!entry || !entry.attemptId) return false;
+    const meta = loadMeta();
+    if (!Array.isArray(meta.pendingErrorTags)) meta.pendingErrorTags = [];
+    if (meta.pendingErrorTags.some(function (x) { return x.attemptId === entry.attemptId; })) return true;
+    meta.pendingErrorTags.unshift({
+      attemptId: String(entry.attemptId).slice(0, 80),
+      mode: String(entry.mode || 'listening_dictation').slice(0, 32),
+      itemId: String(entry.itemId || '').slice(0, 80),
+      label: String(entry.label || entry.itemId || '未标注错题').slice(0, 80),
+      userAnswer: String(entry.userAnswer || '').slice(0, 80),
+      correctAnswer: String(entry.correctAnswer || '').slice(0, 80),
+      ts: entry.ts || new Date().toISOString()
+    });
+    if (meta.pendingErrorTags.length > 50) meta.pendingErrorTags.length = 50;
+    return saveMeta(meta).ok;
+  }
+
+  function getPendingErrorTags() {
+    return (loadMeta().pendingErrorTags || []).slice();
+  }
+
   function tagAttemptError(attemptId, tagId) {
     if (!attemptId) return null;
     const tag = getErrorTagById(tagId);
     const meta = loadMeta();
     const target = (meta.attemptLog || []).find(function (r) { return r.attemptId === attemptId; });
-    if (!target) return null;
-    target.errorTag = tag ? tag.id : '';
+    const pendingIdx = (meta.pendingErrorTags || []).findIndex(function (p) { return p.attemptId === attemptId; });
+    const pendingEntry = pendingIdx >= 0 ? meta.pendingErrorTags[pendingIdx] : null;
+    if (!target && !pendingEntry) return null;
+
+    if (target) target.errorTag = tag ? tag.id : '';
+    if (tag && pendingIdx >= 0) meta.pendingErrorTags.splice(pendingIdx, 1);
     saveMeta(meta);
-    if (tag && global.SpireSRS && typeof global.SpireSRS.updateCardErrorType === 'function' && target.mode && target.itemId) {
+
+    const srsMode = (target && target.mode) || (pendingEntry && pendingEntry.mode) || '';
+    const srsItemId = (target && target.itemId) || (pendingEntry && pendingEntry.itemId) || '';
+    if (tag && global.SpireSRS && typeof global.SpireSRS.updateCardErrorType === 'function' && srsItemId) {
       const core = mapToCoreErrorCause(tag.id);
-      global.SpireSRS.updateCardErrorType(target.mode + ':' + target.itemId, core ? core.id : tag.id);
+      const cardId = String(srsItemId).startsWith('vocab:') ? srsItemId : (srsMode + ':' + srsItemId);
+      global.SpireSRS.updateCardErrorType(cardId, core ? core.id : tag.id);
     }
-    if (tag && global.SpireTelemetry && typeof global.SpireTelemetry.recordErrorTagEvent === 'function') {
+    if (tag && target && global.SpireTelemetry && typeof global.SpireTelemetry.recordErrorTagEvent === 'function') {
       try { global.SpireTelemetry.recordErrorTagEvent(attemptId, tag.id); } catch (e) {}
     }
     return tag;
@@ -1039,7 +1158,7 @@
       const targetSec = getTargetSec(sm.mode);
       const aSec = avgSec(mLogs);
       const subEloVal = Number(meta.subElo && meta.subElo[sm.mode]) || 1200;
-      const subBand = eloToBand(subEloVal, sm.skill, meta);
+      const subBand = attempts > 0 ? eloToBand(subEloVal, sm.skill, meta) : '样本不足';
       return {
         mode: sm.mode,
         short: sm.short,
@@ -1177,13 +1296,22 @@
     };
 
     const coreCounts = {};
-    CORE_ERROR_CAUSES.forEach(function (c) { coreCounts[c.id] = 0; });
+    const coreDecayed = {};
+    const nowMs = Date.now();
+    CORE_ERROR_CAUSES.forEach(function (c) { coreCounts[c.id] = 0; coreDecayed[c.id] = 0; });
     taggedLogs.forEach(function (x) {
       const mapped = mapToCoreErrorCause(x.errorTag);
-      if (mapped) coreCounts[mapped.id] = (coreCounts[mapped.id] || 0) + 1;
+      if (!mapped) return;
+      coreCounts[mapped.id] = (coreCounts[mapped.id] || 0) + 1;
+      const parsedTs = x.ts ? Date.parse(x.ts) : NaN;
+      const ageDays = Number.isFinite(parsedTs) ? Math.max(0, (nowMs - parsedTs) / 86400000) : 0;
+      const decay = Math.pow(0.88, Math.min(30, ageDays));
+      coreDecayed[mapped.id] = (coreDecayed[mapped.id] || 0) + decay;
     });
+    const totalDecayed = Object.keys(coreDecayed).reduce(function (s, k) { return s + (coreDecayed[k] || 0); }, 0);
     const coreCauseRanking = CORE_ERROR_CAUSES.map(function (c) {
       const cnt = coreCounts[c.id] || 0;
+      const dw = Number((coreDecayed[c.id] || 0).toFixed(3));
       return {
         id: c.id,
         label: c.label,
@@ -1191,12 +1319,17 @@
         skill: c.skill,
         targetModes: c.targetModes.slice(),
         count: cnt,
-        sharePct: taggedLogs.length ? Math.round((cnt / taggedLogs.length) * 100) : 0,
+        decayedWeight: dw,
+        sharePct: totalDecayed > 0 ? Math.round((dw / totalDecayed) * 100) : 0,
         advice: c.advice
       };
-    }).filter(function (x) { return x.count > 0; }).sort(function (a, b) { return b.count - a.count; });
+    }).filter(function (x) { return x.count > 0; }).sort(function (a, b) {
+      return (b.decayedWeight - a.decayedWeight) || (b.count - a.count);
+    });
 
     const adaptivePlan = computeAdaptiveMixFromData(subskills, coreCauseRanking, meta.timedReadingHistory || []);
+    const hasLSample = (meta.listeningTotal || 0) > 0 || ((meta.bandCalibration && meta.bandCalibration.sampleCount) || 0) > 0;
+    const hasRSample = (meta.readingTotal || 0) > 0 || ((meta.bandCalibration && meta.bandCalibration.sampleCount) || 0) > 0;
 
     return {
       totalAttempts: logs.length,
@@ -1205,8 +1338,8 @@
       readingElo: meta.elo.reading,
       listeningBand: estimateBand(meta.listeningCorrect, meta.listeningTotal, meta.elo.listening, 'listening', meta),
       readingBand: estimateBand(meta.readingCorrect, meta.readingTotal, meta.elo.reading, 'reading', meta),
-      listeningCalibratedBand: eloToBand(meta.elo.listening, 'listening', meta),
-      readingCalibratedBand: eloToBand(meta.elo.reading, 'reading', meta),
+      listeningCalibratedBand: hasLSample ? eloToBand(meta.elo.listening, 'listening', meta) : '样本不足',
+      readingCalibratedBand: hasRSample ? eloToBand(meta.elo.reading, 'reading', meta) : '样本不足',
       bandCalibration: meta.bandCalibration || { listeningOffset: 0, readingOffset: 0, sampleCount: 0, lastCalibratedAt: '' },
       mockHistory: meta.mockHistory || [],
       timedReadingHistory: meta.timedReadingHistory || [],
@@ -1219,6 +1352,7 @@
       abComparison: abComparison,
       errorReport: errorReport,
       coreCauseRanking: coreCauseRanking,
+      pendingErrorTags: (meta.pendingErrorTags || []).slice(),
       adaptivePlan: adaptivePlan,
       diagnosis: diagnosis,
       recentLogs: logs.slice(0, 40)
@@ -1251,15 +1385,14 @@
     if (weakestL && weakestL.attempts > 0) lWeights[weakestL.mode] += 1.5;
     if (weakestR && (weakestR.attempts > 0 || latestTimedWeak)) rWeights[weakestR.mode] += 1.5;
 
-    // 2. Boost modes directly targeted by top 2 annotated core error causes
+    // 2. Boost modes proportionally by time-decayed error cause share (not fixed rank constants!)
     const topCause = (coreCauseRanking && coreCauseRanking[0]) || null;
-    const secondCause = (coreCauseRanking && coreCauseRanking[1]) || null;
-    [topCause, secondCause].forEach(function (cause, idx) {
+    (coreCauseRanking || []).slice(0, 3).forEach(function (cause) {
       if (!cause) return;
-      const boost = idx === 0 ? 1.8 : 0.9;
+      const boost = Math.max(0.4, Math.min(3.0, ((cause.sharePct || 0) / 100) * 3.2));
       (cause.targetModes || []).forEach(function (m) {
-        if (lWeights[m] != null) lWeights[m] += boost;
-        if (rWeights[m] != null) rWeights[m] += boost;
+        if (lWeights[m] != null) lWeights[m] = Number((lWeights[m] + boost).toFixed(2));
+        if (rWeights[m] != null) rWeights[m] = Number((rWeights[m] + boost).toFixed(2));
       });
     });
 
@@ -1270,15 +1403,15 @@
     const rOrder = buildPriorityOrder(rWeights);
 
     const reasons = [];
-    if (topCause) reasons.push('头号错因「' + topCause.label + '」（' + topCause.sharePct + '%）');
+    if (topCause) reasons.push('近期头号错因「' + topCause.label + '」（加权占比 ' + topCause.sharePct + '%）');
     if (weakestL && weakestL.attempts > 0) reasons.push('听力弱项「' + weakestL.label + '」');
     if (weakestR && (weakestR.attempts > 0 || latestTimedWeak)) reasons.push('阅读弱项「' + weakestR.label + '」');
 
     const topLName = (ROOM_META[lOrder[0]] && ROOM_META[lOrder[0]].label) || lOrder[0];
     const topRName = (ROOM_META[rOrder[0]] && ROOM_META[rOrder[0]].label) || rOrder[0];
     const summaryText = reasons.length
-      ? ('依据' + reasons.join(' + ') + '，已自动提高【' + topLName + '】与【' + topRName + '】在明日/今日任务流中的配比。')
-      : '完成首批做题并标注错因后，系统将自动根据你的错因分布与最弱题型调整明日任务流配比。';
+      ? ('依据' + reasons.join(' + ') + '，已自动提高【' + topLName + '】与【' + topRName + '】在明日/今日任务流中的权重配比。')
+      : '完成首批做题并标注错因后，系统将自动根据你的近期错因分布与最弱题型调整明日任务流权重配比。';
 
     return {
       hasSignal: reasons.length > 0,
@@ -1320,7 +1453,7 @@
     const lines = [
       '# 词境飞升 · 个人雅思听读弱点诊断报告',
       '',
-      '- 生成日期：' + new Date().toISOString().slice(0, 10),
+      '- 生成日期：' + formatLocalDateKey(new Date()),
       '- 当前境界：**' + escapeMdCell(rInfo.realm.name) + '**（累计 ' + rInfo.xp + ' 修为 · 总作答 ' + s.totalAttempts + ' 题）',
       '- 综合能力：听力 Elo **' + s.listeningElo + '**（' + escapeMdCell(s.listeningBand) + '，均时 ' + s.listeningAvgSec + 's） / 阅读 Elo **' + s.readingElo + '**（' + escapeMdCell(s.readingBand) + '，均时 ' + s.readingAvgSec + 's）',
       '- 超时作答占比：**' + s.overtimeRate + '%**（又快又准 ' + s.quadrants.fastAccurate + ' / 准但太慢 ' + s.quadrants.slowAccurate + ' / 快而马虎 ' + s.quadrants.fastWrong + ' / 又慢又错 ' + s.quadrants.slowWrong + '）',
@@ -1662,8 +1795,11 @@
       return p.stem.toLowerCase() === s.toLowerCase() && p.match.toLowerCase() === m.toLowerCase();
     });
     if (!exists) {
-      meta.paraphraseArchive.unshift({ stem: s, match: m, topic: String(topic || '听阅高频'), date: new Date().toISOString().slice(0, 10) });
-      if (meta.paraphraseArchive.length > 80) meta.paraphraseArchive.length = 80;
+      meta.paraphraseArchive.unshift({ stem: s, match: m, topic: String(topic || '听阅高频'), date: formatLocalDateKey(new Date()) });
+      if (meta.paraphraseArchive.length > 80) {
+        meta.paraphraseArchive.length = 80;
+        notifyStorageError('同义替换本已满 80 条上限，已自动移除最早收录的旧词对（建议先在「错题与报告」复制 Markdown 备份）。');
+      }
       return true;
     }
     return false;
@@ -1734,7 +1870,7 @@
     if (existing) {
       existing.hitsRemaining = 3;
       existing.lastUserAnswer = entry.userAnswer || '';
-      existing.lastMissedAt = new Date().toISOString().slice(0, 10);
+      existing.lastMissedAt = formatLocalDateKey(new Date());
       existing.dueAfterSeq = dueAfterSeq;
       if (typeof entry.subIndex === 'number') existing.subIndex = entry.subIndex;
       if (entry.parentId) existing.parentId = entry.parentId;
@@ -1754,7 +1890,7 @@
         snapshot: snapshot,
         hitsRemaining: 3,
         dueAfterSeq: dueAfterSeq,
-        lastMissedAt: new Date().toISOString().slice(0, 10)
+        lastMissedAt: formatLocalDateKey(new Date())
       });
       if (meta.nemesisPool.length > 60) meta.nemesisPool.length = 60;
     }
@@ -1819,12 +1955,15 @@
       // Expanding spaced interval: 2 rooms after 1st win, 3 rooms after 2nd win
       const gap = remaining === 2 ? 2 : 3;
       meta.nemesisPool[idx].dueAfterSeq = (meta.reviewSeq || 0) + gap;
-      meta.nemesisPool[idx].lastWonAt = new Date().toISOString().slice(0, 10);
+      meta.nemesisPool[idx].lastWonAt = formatLocalDateKey(new Date());
     }
     saveMeta(meta);
     let srsRes = null;
     if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
       const rOpts = reviewOpts || {};
+      const targetSec = getTargetSec(nemSnap.mode);
+      const tMs = Number(rOpts.timeMs) || 0;
+      const isFastClean = Boolean(!rOpts.usedHint && !rOpts.overtime && tMs > 0 && tMs <= targetSec * 700);
       srsRes = global.SpireSRS.recordReview(nemSnap.key, {
         kind: 'mistake',
         mode: nemSnap.mode,
@@ -1835,25 +1974,43 @@
         correct: true,
         usedHint: Boolean(rOpts.usedHint),
         overtime: Boolean(rOpts.overtime),
-        fastClean: Boolean(!rOpts.usedHint && !rOpts.overtime)
+        timeMs: tMs,
+        targetSec: targetSec,
+        fastClean: isFastClean
       });
     }
     return { wasNemesis: true, sealed: sealed, remaining: remaining, srsNextDays: srsRes ? srsRes.nextIntervalDays : null };
   }
 
-  function getDueNemeses(mode, excludeKeys, ignoreSpacing) {
+  function getDueNemeses(mode, excludeKeys, ignoreSpacing, dateOverride) {
     const meta = loadMeta();
     const seq = meta.reviewSeq || 0;
     const blocked = Array.isArray(excludeKeys) ? excludeKeys : [];
+    const todayStr = (typeof dateOverride === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateOverride))
+      ? dateOverride
+      : formatLocalDateKey(new Date());
     const results = [];
     for (let i = 0; i < meta.nemesisPool.length; i++) {
       const m = meta.nemesisPool[i];
       if (mode && m.mode !== mode) continue;
       if (blocked.includes(m.key)) continue;
       if (!ignoreSpacing && typeof m.dueAfterSeq === 'number' && seq < m.dueAfterSeq) continue;
+
+      // Single Source of Truth: always respect SRS dueDate & sameDayRelearn (even when ignoreSpacing relaxes room-gap!)
+      let urgency = 0;
+      if (global.SpireSRS && typeof global.SpireSRS.getCard === 'function') {
+        const srsCard = global.SpireSRS.getCard(m.key, todayStr);
+        if (srsCard) {
+          const isDueBySrs = (srsCard.dueDate <= todayStr) || Boolean(srsCard.sameDayRelearn && srsCard.lastReviewDate === todayStr);
+          if (!isDueBySrs) continue;
+          urgency = (srsCard.sameDayRelearn ? 30 : 0) + (srsCard.trapBoost ? 20 : 0) + Math.min(30, (srsCard.lapses || 0) * 8);
+        }
+      }
+
       const resolved = resolveNemesisItem(m);
-      if (resolved) results.push({ nem: m, item: resolved });
+      if (resolved) results.push({ nem: m, item: resolved, urgency: urgency });
     }
+    results.sort(function (a, b) { return (b.urgency || 0) - (a.urgency || 0); });
     return results;
   }
 
@@ -1870,9 +2027,9 @@
     const meta = loadMeta();
     const bank = getBankByMode(mode);
 
-    // 1. Spaced-repetition Nemesis selection:
-    //    - In elite (preferNemesis=true): pick any DUE resolvable nemesis not already played in this combat;
-    //      fallback to any resolvable non-excluded nemesis only if none is due yet (still never repeating same fight!)
+    // 1. Spaced-repetition Nemesis selection (SRS Single Source of Truth):
+    //    - In elite (preferNemesis=true): pick highest-urgency SRS-due/relearn nemesis;
+    //      fallback relaxes only room-seq gap while STILL strictly respecting SRS dueDate!
     //    - In normal rooms: 30% chance to weave in a DUE nemesis for natural spaced review!
     if (meta.nemesisPool.length) {
       const shouldTryNemesis = preferNemesis || Math.random() < 0.30;
@@ -1882,13 +2039,14 @@
           due = getDueNemeses(mode, excludeNemesisKeys, true);
         }
         if (due.length) {
-          const picked = pickRandom(due);
-          return picked.item;
+          return preferNemesis ? due[0].item : pickRandom(due).item;
         }
       }
     }
 
     if (!bank.length) return null;
+
+    if (!Array.isArray(run.usedIds)) run.usedIds = [];
 
     // 2. Cross-run + within-run freshness filter:
     //    Priority: fresh latest (C19-21) -> fresh classic -> any latest -> any unused
@@ -2039,6 +2197,8 @@
     ERROR_TAGS: ERROR_TAGS,
     loadMeta: loadMeta, saveMeta: saveMeta,
     loadRun: loadRun, saveRun: saveRun,
+    formatLocalDateKey: formatLocalDateKey,
+    backupCorruptStorage: backupCorruptStorage,
     setStorageErrorHandler: setStorageErrorHandler,
     getPlayMode: getPlayMode,
     setPlayMode: setPlayMode,
@@ -2048,6 +2208,8 @@
     mapToCoreErrorCause: mapToCoreErrorCause,
     getErrorTagsForMode: getErrorTagsForMode,
     getErrorTagById: getErrorTagById,
+    addPendingErrorTag: addPendingErrorTag,
+    getPendingErrorTags: getPendingErrorTags,
     tagAttemptError: tagAttemptError,
     rawScoreToIeltsBand: rawScoreToIeltsBand,
     recordMockCalibration: recordMockCalibration,

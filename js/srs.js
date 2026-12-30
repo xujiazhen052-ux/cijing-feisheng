@@ -6,7 +6,7 @@
 
   // High-frequency IELTS Listening & Spelling trap keywords (prioritized for shorter initial intervals)
   const HIGH_FREQ_ERROR_TYPES = new Set([
-    'missed_audio', 'spelling_err', 'spell_plural', 'speed_blur', 'miss_turn', 'vocab_unknown'
+    'missed_audio', 'spelling_err', 'distractor_trap', 'spell_plural', 'speed_blur', 'miss_turn', 'vocab_unknown'
   ]);
 
   let storageErrorHandler = null;
@@ -90,6 +90,7 @@
       lastReviewDate: lastReviewDate,
       errorType: typeof raw.errorType === 'string' ? raw.errorType.slice(0, 32) : '',
       trapBoost: Boolean(raw.trapBoost),
+      sameDayRelearn: Boolean(raw.sameDayRelearn),
       lastQuality: Math.round(clamp(raw.lastQuality, 0, 5, 0))
     };
   }
@@ -109,13 +110,31 @@
   }
 
   function loadStore(todayOverride) {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultStore();
-      return sanitizeStore(JSON.parse(raw), todayOverride);
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        backupCorrupt(raw);
+        return defaultStore();
+      }
+      return sanitizeStore(parsed, todayOverride);
     } catch (e) {
+      if (raw) backupCorrupt(raw);
       return defaultStore();
     }
+  }
+
+  function backupCorrupt(rawStr) {
+    if (global.SpireEngine && typeof global.SpireEngine.backupCorruptStorage === 'function') {
+      global.SpireEngine.backupCorruptStorage(STORAGE_KEY, rawStr);
+      return;
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY + '_corrupt_backup', JSON.stringify({ backedUpAt: new Date().toISOString(), raw: String(rawStr || '').slice(0, 200000) }));
+      notifyStorageError('间隔重复存档异常，已备份原始数据至独立备份键并安全恢复。');
+    } catch (e) {}
   }
 
   function saveStore(st) {
@@ -169,8 +188,8 @@
     if (q < 3) {
       reps = 0;
       lapses += 1;
-      interval = 1; // Re-appear tomorrow (and prioritized immediately in same-day review if needed)
-      ease = Math.max(1.3, ease - 0.22);
+      interval = 1; // Re-appear tomorrow (and enter same-day relearn queue immediately)
+      ease = Math.max(1.3, ease - 0.20); // Classic SM-2 failure ease penalty (-0.20)
     } else {
       reps += 1;
       if (reps === 1) {
@@ -196,6 +215,7 @@
       dueDate: addDays(todayStr, interval),
       lastReviewDate: todayStr,
       lastQuality: q,
+      sameDayRelearn: q < 3,
       trapBoost: trap
     };
   }
@@ -226,6 +246,7 @@
       lastReviewDate: '',
       errorType: opts.errorType || '',
       trapBoost: isTrapProne(opts),
+      sameDayRelearn: false,
       lastQuality: 0
     };
 
@@ -242,10 +263,69 @@
 
     let quality = opts.quality;
     if (typeof quality !== 'number') {
-      if (!opts.correct) quality = 1;
-      else if (opts.usedHint || opts.overtime || opts.hadRetries) quality = 3;
-      else if (opts.fastClean) quality = 5;
-      else quality = 4;
+      if (!opts.correct) {
+        quality = 1;
+      } else if (opts.usedHint || opts.overtime || opts.hadRetries) {
+        quality = 3;
+      } else {
+        // Tightened fastClean threshold for q=5: requires explicit fastClean AND (when timeMs given) <= 70% of target time
+        const hasTiming = Number(opts.timeMs) > 0 && Number(opts.targetSec) > 0;
+        const speedQualifies = hasTiming ? (Number(opts.timeMs) <= Number(opts.targetSec) * 700) : Boolean(opts.fastClean);
+        quality = (opts.fastClean && speedQualifies) ? 5 : 4;
+      }
+    }
+
+    // Same-day idempotency guard: each card is SM-2 scheduled at most once per day
+    // - Mastered / already-passed cards cannot stretch intervals repeatedly on the same day
+    // - Wrong -> retry right on the same day clears sameDayRelearn without inflating interval/reps
+    if (existing && existing.lastReviewDate === todayStr) {
+      if (quality >= 3) {
+        if (existing.sameDayRelearn) {
+          const cleared = Object.assign({}, baseCard, {
+            sameDayRelearn: false,
+            lastQuality: quality,
+            intervalDays: Math.min(existing.intervalDays || 1, 1),
+            dueDate: addDays(todayStr, 1)
+          });
+          st.cards[id] = cleared;
+          const sr = saveStore(st);
+          return {
+            ok: sr.ok,
+            card: cleared,
+            nextIntervalDays: cleared.intervalDays,
+            dueDate: cleared.dueDate,
+            sameDayRelearnCleared: true,
+            sameDayIdempotent: true
+          };
+        }
+        return {
+          ok: true,
+          card: existing,
+          nextIntervalDays: existing.intervalDays,
+          dueDate: existing.dueDate,
+          sameDayIdempotent: true
+        };
+      } else if (existing.sameDayRelearn) {
+        // Already lapsed today -> keep in same-day relearn queue without double-penalizing ease/lapses
+        return {
+          ok: true,
+          card: existing,
+          nextIntervalDays: existing.intervalDays,
+          dueDate: existing.dueDate,
+          sameDayIdempotent: true
+        };
+      }
+    }
+
+    // Prevent stretching an already-mastered card before its scheduled dueDate (same-day / early farming guard)
+    if (existing && quality >= 3 && existing.reps >= 3 && existing.intervalDays >= 7 && existing.dueDate > todayStr && !existing.sameDayRelearn) {
+      return {
+        ok: true,
+        card: existing,
+        nextIntervalDays: existing.intervalDays,
+        dueDate: existing.dueDate,
+        earlyReviewSkipped: true
+      };
     }
 
     const next = computeNextSm2(baseCard, quality, todayStr);
@@ -271,6 +351,12 @@
     if (HIGH_FREQ_ERROR_TYPES.has(card.errorType)) {
       card.trapBoost = true;
       card.ease = Number(Math.max(1.3, Math.min(card.ease, 2.2)).toFixed(2));
+      // Pull dueDate forward for high-frequency error causes so weak points resurface tomorrow
+      const tomorrow = addDays(todayStr, 1);
+      if (card.dueDate > tomorrow) {
+        card.intervalDays = 1;
+        card.dueDate = tomorrow;
+      }
     }
     saveStore(st);
     return card;
@@ -356,10 +442,11 @@
 
   function scoreUrgency(card, todayStr) {
     const overdue = Math.max(0, diffDays(card.dueDate, todayStr));
+    const relearnWeight = (card.sameDayRelearn && card.lastReviewDate === todayStr) ? 32 : 0;
     const trapWeight = card.trapBoost ? 24 : 0;
     const lapseWeight = Math.min(40, (card.lapses || 0) * 10);
     const easePenalty = Math.round((2.6 - (card.ease || 2.5)) * 18);
-    return trapWeight + lapseWeight + overdue * 8 + easePenalty;
+    return relearnWeight + trapWeight + lapseWeight + overdue * 8 + easePenalty;
   }
 
   function getDueQueue(todayOverride, options) {
@@ -374,7 +461,8 @@
       if (!c || exclude.has(c.id)) return;
       if (opts.kind && c.kind !== opts.kind) return;
       if (opts.mode && c.mode !== opts.mode) return;
-      if (c.dueDate <= todayStr) {
+      const isRelearnToday = Boolean(c.sameDayRelearn && c.lastReviewDate === todayStr && !opts.excludeRelearn);
+      if (c.dueDate <= todayStr || isRelearnToday) {
         list.push(c);
       }
     });
@@ -385,6 +473,20 @@
       return a.dueDate < b.dueDate ? -1 : (a.dueDate > b.dueDate ? 1 : 0);
     });
     return list;
+  }
+
+  function getSameDayRelearnQueue(todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const st = loadStore(todayStr);
+    return Object.keys(st.cards).map(function (k) { return st.cards[k]; }).filter(function (c) {
+      return c && c.sameDayRelearn && c.lastReviewDate === todayStr;
+    });
+  }
+
+  function isCardMastered(cardId, todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const c = getCard(cardId, todayStr);
+    return Boolean(c && (c.reps || 0) >= 3 && (c.intervalDays || 0) >= 7 && c.dueDate > todayStr && !c.sameDayRelearn);
   }
 
   function getCard(cardId, todayOverride) {
@@ -432,6 +534,8 @@
     updateCardErrorType: updateCardErrorType,
     syncFromLegacyBanks: syncFromLegacyBanks,
     getDueQueue: getDueQueue,
+    getSameDayRelearnQueue: getSameDayRelearnQueue,
+    isCardMastered: isCardMastered,
     getCard: getCard,
     getSummary: getSummary
   };

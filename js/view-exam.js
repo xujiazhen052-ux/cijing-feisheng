@@ -21,13 +21,195 @@
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
   }
 
-  function saveExamCheckpoint(exam) {
+  function todayLocalDate() {
+    if (Engine.formatLocalDateKey) return Engine.formatLocalDateKey(new Date());
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function getRemainingSec(exam, nowMs) {
+    if (!exam) return 0;
+    const now = Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+    if (Number.isFinite(Number(exam.deadlineAt)) && Number(exam.deadlineAt) > 0) {
+      return Math.max(0, Math.ceil((Number(exam.deadlineAt) - now) / 1000));
+    }
+    return (exam.kind === 'mock' && exam.section === 'listening')
+      ? Math.max(0, Math.round(Number(exam.listeningSecLeft) || 0))
+      : Math.max(0, Math.round(Number(exam.readingSecLeft) || 0));
+  }
+
+  // Strip ALL answer keys / explanations from persisted checkpoint so localStorage inspection cannot leak answers!
+  function stripQuestionAnswers(q) {
+    if (!q || typeof q !== 'object') return null;
+    const validModes = ['listening_dictation', 'listening_distractor', 'listening_map', 'reading_tfng', 'reading_summary', 'reading_heading', 'reading_synonym'];
+    if (!validModes.includes(q.mode) || typeof q.uid !== 'string' || !q.uid) return null;
+    const clean = {
+      uid: String(q.uid).slice(0, 32),
+      skill: q.skill === 'listening' ? 'listening' : 'reading',
+      mode: q.mode,
+      itemId: String(q.itemId || '').slice(0, 80),
+      parentId: String(q.parentId || '').slice(0, 80),
+      subIndex: Math.max(0, Math.min(99, Math.round(Number(q.subIndex) || 0))),
+      band: Number.isFinite(Number(q.band)) ? Number(q.band) : 6.5,
+      sourceTag: String(q.sourceTag || '').slice(0, 80),
+      topic: String(q.topic || '').slice(0, 80),
+      promptTitle: String(q.promptTitle || '').slice(0, 120)
+    };
+    if (q.wordLimit) clean.wordLimit = String(q.wordLimit).slice(0, 40);
+    if (q.sentenceBefore != null) clean.sentenceBefore = String(q.sentenceBefore);
+    if (q.sentenceAfter != null) clean.sentenceAfter = String(q.sentenceAfter);
+    if (q.spoken != null) clean.spoken = String(q.spoken);
+    if (q.audioId) clean.audioId = String(q.audioId);
+    if (typeof q.startSec === 'number') clean.startSec = q.startSec;
+    if (typeof q.endSec === 'number') clean.endSec = q.endSec;
+    if (q.question != null) clean.question = String(q.question);
+    if (Array.isArray(q.lines)) clean.lines = q.lines.map(function (l) { return { speaker: String(l.speaker || ''), text: String(l.text || '') }; });
+    if (Array.isArray(q.options)) clean.options = q.options.map(function (o) { return String(o || ''); });
+    if (q.target != null) clean.target = String(q.target);
+    if (Array.isArray(q.pins)) clean.pins = q.pins;
+    if (Array.isArray(q.roads)) clean.roads = q.roads;
+    if (Array.isArray(q.landmarks)) clean.landmarks = q.landmarks;
+    if (q.title != null) clean.title = String(q.title);
+    if (Array.isArray(q.sentences)) clean.sentences = q.sentences;
+    if (q.statement != null) clean.statement = String(q.statement);
+    if (q.subtype) clean.subtype = String(q.subtype);
+    if (q.inputMode) clean.inputMode = String(q.inputMode);
+    if (Array.isArray(q.paragraphs)) clean.paragraphs = q.paragraphs;
+    if (q.task && typeof q.task === 'object') {
+      clean.task = {
+        prompt: q.task.prompt || '',
+        statement: q.task.statement || '',
+        summaryBefore: q.task.summaryBefore || '',
+        summaryAfter: q.task.summaryAfter || '',
+        wordLimit: q.task.wordLimit || '',
+        wordBank: Array.isArray(q.task.wordBank) ? q.task.wordBank.slice() : undefined,
+        options: Array.isArray(q.task.options) ? q.task.options.slice() : undefined
+      };
+    }
+    if (q.paragraph != null) clean.paragraph = String(q.paragraph);
+    if (q.stemWord != null) clean.stemWord = String(q.stemWord);
+    return clean;
+  }
+
+  function sanitizeExamCheckpoint(raw, expectedKind) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const kind = raw.kind === 'timed_reading' ? 'timed_reading' : (raw.kind === 'mock' ? 'mock' : '');
+    if (!kind || (expectedKind && kind !== expectedKind)) return null;
+    if (!Array.isArray(raw.questions) || !raw.questions.length) return null;
+    const cleanQs = raw.questions.map(stripQuestionAnswers).filter(Boolean);
+    if (!cleanQs.length) return null;
+    const listeningCount = kind === 'mock'
+      ? Math.max(0, Math.min(cleanQs.length, Math.round(Number(raw.listeningCount) || cleanQs.filter(function (x) { return x.skill === 'listening'; }).length)))
+      : 0;
+    const readingCount = cleanQs.length - listeningCount;
+    const section = (kind === 'mock' && raw.section === 'listening') ? 'listening' : 'reading';
+    const minIdx = (kind === 'mock' && section === 'reading') ? listeningCount : 0;
+    const maxIdx = (kind === 'mock' && section === 'listening') ? Math.max(0, listeningCount - 1) : (cleanQs.length - 1);
+    const curIdxRaw = Number(raw.currentIndex);
+    const currentIndex = Number.isInteger(curIdxRaw) ? Math.max(minIdx, Math.min(maxIdx, curIdxRaw)) : minIdx;
+    const startedAt = Number.isFinite(Number(raw.startedAt)) && Number(raw.startedAt) > 0 ? Math.round(Number(raw.startedAt)) : Date.now();
+    const readingDurationSec = Math.max(60, Math.min(7200, Math.round(Number(raw.readingDurationSec) || (kind === 'timed_reading' ? 20 * 60 : (raw.examType === 'half' ? 20 * 60 : 40 * 60)))));
+    const listeningDurationSec = Math.max(60, Math.min(7200, Math.round(Number(raw.listeningDurationSec) || (raw.examType === 'half' ? 12 * 60 : 25 * 60))));
+    let deadlineAt = Number(raw.deadlineAt);
+    if (!Number.isFinite(deadlineAt) || deadlineAt <= 0) {
+      const legacySec = (kind === 'mock' && section === 'listening')
+        ? Math.max(0, Math.min(7200, Math.round(Number(raw.listeningSecLeft) || listeningDurationSec)))
+        : Math.max(0, Math.min(7200, Math.round(Number(raw.readingSecLeft) || readingDurationSec)));
+      deadlineAt = Date.now() + legacySec * 1000;
+    }
+
+    const cleanAns = {};
+    if (raw.answers && typeof raw.answers === 'object' && !Array.isArray(raw.answers)) {
+      cleanQs.forEach(function (q) {
+        const v = raw.answers[q.uid];
+        if (typeof v === 'string') cleanAns[q.uid] = v.slice(0, 120);
+        else if (typeof v === 'number' && Number.isFinite(v)) cleanAns[q.uid] = v;
+      });
+    }
+    const cleanTime = {};
+    if (raw.timeByUid && typeof raw.timeByUid === 'object' && !Array.isArray(raw.timeByUid)) {
+      cleanQs.forEach(function (q) {
+        const t = Number(raw.timeByUid[q.uid]);
+        if (Number.isFinite(t) && t >= 0) cleanTime[q.uid] = Math.min(3600000, Math.round(t));
+      });
+    }
+    const cleanPlay = {};
+    if (raw.playCount && typeof raw.playCount === 'object' && !Array.isArray(raw.playCount)) {
+      cleanQs.forEach(function (q) {
+        const p = Number(raw.playCount[q.uid]);
+        if (Number.isFinite(p) && p >= 0) cleanPlay[q.uid] = Math.min(2, Math.round(p));
+      });
+    }
+    const remSec = getRemainingSec({ kind: kind, section: section, deadlineAt: deadlineAt });
+    return {
+      kind: kind,
+      date: typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : todayLocalDate(),
+      seedId: String(raw.seedId || ('exam_' + startedAt.toString(36))).slice(0, 48),
+      examType: raw.examType === 'half' ? 'half' : 'full',
+      fromDaily: Boolean(raw.fromDaily),
+      section: section,
+      listeningCount: listeningCount,
+      readingCount: readingCount,
+      listeningDurationSec: listeningDurationSec,
+      readingDurationSec: readingDurationSec,
+      listeningSecLeft: section === 'listening' ? remSec : 0,
+      readingSecLeft: section === 'reading' ? remSec : readingDurationSec,
+      startedAt: startedAt,
+      deadlineAt: Math.round(deadlineAt),
+      totalElapsedSec: Math.max(0, Math.min(14400, Math.round(Number(raw.totalElapsedSec) || 0))),
+      currentIndex: currentIndex,
+      questions: cleanQs,
+      answers: cleanAns,
+      timeByUid: cleanTime,
+      playCount: cleanPlay
+    };
+  }
+
+  function loadExamStoreRaw() {
+    let raw = null;
     try {
-      if (!exam) {
-        localStorage.removeItem(EXAM_STORE_KEY);
-        return { ok: true };
+      raw = localStorage.getItem(EXAM_STORE_KEY);
+      if (!raw) return { version: EXAM_SCHEMA_VERSION, activeMock: null, activeTimedReading: null, abandonedMockByDate: {} };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (Engine.backupCorruptStorage) Engine.backupCorruptStorage(EXAM_STORE_KEY, raw);
+        return { version: EXAM_SCHEMA_VERSION, activeMock: null, activeTimedReading: null, abandonedMockByDate: {} };
       }
-      localStorage.setItem(EXAM_STORE_KEY, JSON.stringify({ version: EXAM_SCHEMA_VERSION, exam: exam }));
+      // Migrate legacy single-slot { version: 1, exam } cleanly into dual-slot store
+      let activeMock = parsed.activeMock ? sanitizeExamCheckpoint(parsed.activeMock, 'mock') : null;
+      let activeTimedReading = parsed.activeTimedReading ? sanitizeExamCheckpoint(parsed.activeTimedReading, 'timed_reading') : null;
+      if (parsed.exam && typeof parsed.exam === 'object') {
+        if (parsed.exam.kind === 'mock' && !activeMock) activeMock = sanitizeExamCheckpoint(parsed.exam, 'mock');
+        if (parsed.exam.kind === 'timed_reading' && !activeTimedReading) activeTimedReading = sanitizeExamCheckpoint(parsed.exam, 'timed_reading');
+      }
+      const abandoned = {};
+      if (parsed.abandonedMockByDate && typeof parsed.abandonedMockByDate === 'object' && !Array.isArray(parsed.abandonedMockByDate)) {
+        Object.keys(parsed.abandonedMockByDate).filter(function (k) { return /^\d{4}-\d{2}-\d{2}$/.test(k); }).sort().slice(-7).forEach(function (dk) {
+          const rec = parsed.abandonedMockByDate[dk];
+          if (rec && typeof rec === 'object') {
+            abandoned[dk] = {
+              full: Boolean(rec.full),
+              half: Boolean(rec.half)
+            };
+          }
+        });
+      }
+      return {
+        version: EXAM_SCHEMA_VERSION,
+        activeMock: activeMock,
+        activeTimedReading: activeTimedReading,
+        abandonedMockByDate: abandoned
+      };
+    } catch (e) {
+      if (raw && Engine.backupCorruptStorage) Engine.backupCorruptStorage(EXAM_STORE_KEY, raw);
+      return { version: EXAM_SCHEMA_VERSION, activeMock: null, activeTimedReading: null, abandonedMockByDate: {} };
+    }
+  }
+
+  function saveExamStoreObj(storeObj) {
+    try {
+      storeObj.version = EXAM_SCHEMA_VERSION;
+      localStorage.setItem(EXAM_STORE_KEY, JSON.stringify(storeObj));
       return { ok: true };
     } catch (e) {
       if (UI.showToast) UI.showToast('模考/限时进度写入本地存储失败，请检查存储空间');
@@ -35,18 +217,122 @@
     }
   }
 
-  function loadExamCheckpoint(kind) {
-    try {
-      const raw = localStorage.getItem(EXAM_STORE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || parsed.version !== EXAM_SCHEMA_VERSION || !parsed.exam || typeof parsed.exam !== 'object') return null;
-      if (kind && parsed.exam.kind !== kind) return null;
-      if (!Array.isArray(parsed.exam.questions) || !parsed.exam.questions.length) return null;
-      return parsed.exam;
-    } catch (e) {
-      return null;
+  function saveExamCheckpoint(exam, clearKind) {
+    const st = loadExamStoreRaw();
+    if (!exam) {
+      if (clearKind === 'mock') st.activeMock = null;
+      else if (clearKind === 'timed_reading') st.activeTimedReading = null;
+      else { st.activeMock = null; st.activeTimedReading = null; }
+      return saveExamStoreObj(st);
     }
+    const clean = sanitizeExamCheckpoint(exam, exam.kind);
+    if (!clean) return { ok: false };
+    if (clean.kind === 'mock') st.activeMock = clean;
+    else st.activeTimedReading = clean;
+    return saveExamStoreObj(st);
+  }
+
+  function loadExamCheckpoint(kind) {
+    const st = loadExamStoreRaw();
+    if (kind === 'mock') return st.activeMock;
+    if (kind === 'timed_reading') return st.activeTimedReading;
+    return st.activeMock || st.activeTimedReading;
+  }
+
+  function isMockAbandonedToday(examType, dateOverride) {
+    const dk = dateOverride || todayLocalDate();
+    const st = loadExamStoreRaw();
+    const rec = st.abandonedMockByDate && st.abandonedMockByDate[dk];
+    if (!rec) return false;
+    return examType === 'half' ? Boolean(rec.half) : Boolean(rec.full);
+  }
+
+  function recordMockAbandon(examType, dateOverride) {
+    const dk = dateOverride || todayLocalDate();
+    const st = loadExamStoreRaw();
+    if (!st.abandonedMockByDate[dk]) st.abandonedMockByDate[dk] = { full: false, half: false };
+    if (examType === 'half') st.abandonedMockByDate[dk].half = true;
+    else st.abandonedMockByDate[dk].full = true;
+    st.activeMock = null;
+    return saveExamStoreObj(st);
+  }
+
+  function resolveOfficialAnswerKey(q) {
+    const base = Engine.resolveBankItem ? Engine.resolveBankItem(q.mode, q.itemId, q.parentId, q.subIndex) : null;
+    if (!base) return q;
+    if (q.mode === 'listening_dictation') {
+      return Object.assign({}, q, {
+        answers: Array.isArray(base.answers) ? base.answers.slice() : [base.displayAnswer],
+        displayAnswer: base.displayAnswer || '',
+        paraphrase: base.paraphrase || null,
+        explanation: base.explanation || '',
+        analysis: base.analysis || null
+      });
+    }
+    if (q.mode === 'listening_distractor') {
+      return Object.assign({}, q, {
+        lines: Array.isArray(base.lines) ? base.lines : q.lines,
+        correctIndex: base.correctIndex,
+        displayAnswer: (base.options && base.options[base.correctIndex]) || '',
+        turnSignalWord: base.turnSignalWord || '',
+        paraphrase: base.paraphrase || null,
+        explanation: base.trapExplanation || '',
+        analysis: base.analysis || null
+      });
+    }
+    if (q.mode === 'listening_map') {
+      const ms = (base.missions || [])[q.subIndex] || (base.missions || [])[0] || {};
+      return Object.assign({}, q, {
+        correctPin: ms.correctPin,
+        displayAnswer: '坐标 ' + (ms.correctPin || ''),
+        explanation: ms.explanation || '',
+        analysis: ms.analysis || null
+      });
+    }
+    if (q.mode === 'reading_tfng') {
+      const cl = (base.claims || [])[q.subIndex] || (base.claims || [])[0] || {};
+      return Object.assign({}, q, {
+        verdict: cl.verdict,
+        displayAnswer: cl.verdict || '',
+        evidenceIdx: cl.evidenceIdx,
+        paraphrase: (cl.stemTerm && cl.passageTerm && cl.verdict !== 'NOT GIVEN') ? { stem: cl.stemTerm, match: cl.passageTerm } : null,
+        explanation: cl.explanation || '',
+        analysis: cl.analysis || null
+      });
+    }
+    if (q.mode === 'reading_summary') {
+      const tk = (base.tasks || [])[q.subIndex] || (base.tasks || [])[0] || {};
+      const isPara = base.subtype === 'para_match';
+      return Object.assign({}, q, {
+        task: tk,
+        displayAnswer: isPara ? ((tk.options && tk.options[tk.correctIndex]) || '') : String(tk.displayAnswer || ''),
+        paraphrase: (tk.stemTerm && tk.passageTerm) ? { stem: tk.stemTerm, match: tk.passageTerm } : null,
+        explanation: tk.explanation || '',
+        analysis: tk.analysis || null
+      });
+    }
+    if (q.mode === 'reading_heading') {
+      return Object.assign({}, q, {
+        correctIndex: base.correctIndex,
+        displayAnswer: (base.options && base.options[base.correctIndex]) || '',
+        paraphrase: base.paraphrase || null,
+        explanation: base.explanation || '',
+        analysis: base.analysis || null
+      });
+    }
+    if (q.mode === 'reading_synonym') {
+      const target = (base.pairs || [])[0] || {};
+      const opts = Array.isArray(q.options) ? q.options : [];
+      const cIdx = opts.indexOf(target.match);
+      return Object.assign({}, q, {
+        correctIndex: cIdx,
+        displayAnswer: target.match || '',
+        paraphrase: target.stem && target.match ? { stem: target.stem, match: target.match } : null,
+        explanation: '核心同义改写：' + (target.stem || '') + ' ↔ ' + (target.match || '') + (target.note ? ('（' + target.note + '）') : ''),
+        analysis: base.analysis || null
+      });
+    }
+    return q;
   }
 
   function stopExamTimer() {
@@ -301,6 +587,25 @@
     if (saved && !o.fresh) {
       activeExam = saved;
       activeExam.qEnteredAt = Date.now();
+      // Strictly enforce wall-clock deadline across page closes / sleep!
+      const rem = getRemainingSec(activeExam);
+      if (rem <= 0) {
+        if (activeExam.section === 'listening') {
+          const overflowMs = Math.max(0, Date.now() - activeExam.deadlineAt);
+          activeExam.section = 'reading';
+          activeExam.currentIndex = activeExam.listeningCount;
+          activeExam.deadlineAt = Date.now() + activeExam.readingDurationSec * 1000 - overflowMs;
+          if (getRemainingSec(activeExam) <= 0) {
+            submitActiveExam(true);
+            return;
+          }
+          saveExamCheckpoint(activeExam);
+          UI.showToast('离页期间听力时间已到，已自动切换至阅读限时考场并扣减超时！');
+        } else {
+          submitActiveExam(true);
+          return;
+        }
+      }
       renderActiveExamStage();
       startExamTicker();
       return;
@@ -327,6 +632,10 @@
     if (saved && !o.fresh) {
       activeExam = saved;
       activeExam.qEnteredAt = Date.now();
+      if (getRemainingSec(activeExam) <= 0) {
+        submitActiveExam(true);
+        return;
+      }
       renderActiveExamStage();
       startExamTicker();
       return;
@@ -377,52 +686,78 @@
 
   function startNewMockExam(examType) {
     const isHalf = examType === 'half';
+    const cleanType = isHalf ? 'half' : 'full';
+    if (isMockAbandonedToday(cleanType)) {
+      UI.showToast('今日已放弃过「' + (isHalf ? '半程速测' : '标准整套') + '」模考，为防刷题探卷，同规格模考将于明日重新开放！');
+      return { ok: false, blockedByAbandon: true };
+    }
     const lCount = isHalf ? 10 : 20;
     const rCount = isHalf ? 10 : 20;
     const lQs = buildListeningPool(lCount);
     const rQs = buildReadingPool(rCount);
-    const questions = lQs.concat(rQs);
+    const questions = lQs.concat(rQs).map(stripQuestionAnswers).filter(Boolean);
+    const lDur = isHalf ? 12 * 60 : 25 * 60;
+    const rDur = isHalf ? 20 * 60 : 40 * 60;
+    const now = Date.now();
 
     activeExam = {
       kind: 'mock',
-      examType: isHalf ? 'half' : 'full',
+      date: todayLocalDate(),
+      seedId: 'mock_' + now.toString(36),
+      examType: cleanType,
       section: 'listening', // 'listening' -> 'reading'
       listeningCount: lQs.length,
       readingCount: rQs.length,
-      listeningSecLeft: isHalf ? 12 * 60 : 25 * 60,
-      readingSecLeft: isHalf ? 20 * 60 : 40 * 60,
+      listeningDurationSec: lDur,
+      readingDurationSec: rDur,
+      listeningSecLeft: lDur,
+      readingSecLeft: rDur,
+      startedAt: now,
+      deadlineAt: now + lDur * 1000,
       totalElapsedSec: 0,
       currentIndex: 0,
       questions: questions,
       answers: {},       // { [uid]: string | number }
       timeByUid: {},     // { [uid]: ms }
       playCount: {},     // { [uid]: number }
-      qEnteredAt: Date.now()
+      qEnteredAt: now
     };
     saveExamCheckpoint(activeExam);
     renderActiveExamStage();
     startExamTicker();
+    return { ok: true, exam: activeExam };
   }
 
   function startNewTimedReading(fromDaily) {
-    const rQs = buildReadingPool(12);
+    const rQs = buildReadingPool(12).map(stripQuestionAnswers).filter(Boolean);
+    const rDur = 20 * 60; // Strictly 20 minutes per passage
+    const now = Date.now();
     activeExam = {
       kind: 'timed_reading',
+      date: todayLocalDate(),
+      seedId: 'tr_' + now.toString(36),
       fromDaily: Boolean(fromDaily),
       section: 'reading',
+      listeningCount: 0,
       readingCount: rQs.length,
-      readingSecLeft: 20 * 60, // Strictly 20 minutes per passage
+      listeningDurationSec: 0,
+      readingDurationSec: rDur,
+      listeningSecLeft: 0,
+      readingSecLeft: rDur,
+      startedAt: now,
+      deadlineAt: now + rDur * 1000,
       totalElapsedSec: 0,
       currentIndex: 0,
       questions: rQs,
       answers: {},
       timeByUid: {},
       playCount: {},
-      qEnteredAt: Date.now()
+      qEnteredAt: now
     };
     saveExamCheckpoint(activeExam);
     renderActiveExamStage();
     startExamTicker();
+    return { ok: true, exam: activeExam };
   }
 
   function flushCurrentQuestionTime() {
@@ -441,18 +776,20 @@
         stopExamTimer();
         return;
       }
-      activeExam.totalElapsedSec += 1;
+      const now = Date.now();
+      activeExam.totalElapsedSec = Math.max(activeExam.totalElapsedSec + 1, Math.floor((now - (activeExam.startedAt || now)) / 1000));
+      const rem = getRemainingSec(activeExam, now);
       if (activeExam.kind === 'mock' && activeExam.section === 'listening') {
-        activeExam.listeningSecLeft = Math.max(0, activeExam.listeningSecLeft - 1);
-        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(activeExam.listeningSecLeft);
-        if (activeExam.listeningSecLeft <= 0) {
+        activeExam.listeningSecLeft = rem;
+        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
+        if (rem <= 0) {
           transitionMockToReading(true);
           return;
         }
       } else {
-        activeExam.readingSecLeft = Math.max(0, activeExam.readingSecLeft - 1);
-        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(activeExam.readingSecLeft);
-        if (activeExam.readingSecLeft <= 0) {
+        activeExam.readingSecLeft = rem;
+        if ($('examClockVal')) $('examClockVal').textContent = formatMmSs(rem);
+        if (rem <= 0) {
           submitActiveExam(true);
           return;
         }
@@ -465,9 +802,13 @@
     if (!activeExam || activeExam.kind !== 'mock') return;
     flushCurrentQuestionTime();
     Sound.stopSpeech();
+    const now = Date.now();
+    const rDur = activeExam.readingDurationSec || (activeExam.examType === 'half' ? 20 * 60 : 40 * 60);
     activeExam.section = 'reading';
     activeExam.currentIndex = activeExam.listeningCount;
-    activeExam.qEnteredAt = Date.now();
+    activeExam.deadlineAt = now + rDur * 1000;
+    activeExam.readingSecLeft = rDur;
+    activeExam.qEnteredAt = now;
     saveExamCheckpoint(activeExam);
     UI.showToast(autoByTimer ? '听力时间到！自动切入阅读限时考场' : '听力已交卷，进入阅读限时考场');
     renderActiveExamStage();
@@ -491,8 +832,7 @@
     const secLabel = activeExam.kind === 'timed_reading'
       ? '阅读整篇严格限时（20 分钟/篇）'
       : (activeExam.section === 'listening' ? '模考 · 第一部分：雅思听力' : '模考 · 第二部分：雅思阅读');
-    const secLeft = (activeExam.kind === 'mock' && activeExam.section === 'listening')
-      ? activeExam.listeningSecLeft : activeExam.readingSecLeft;
+    const secLeft = getRemainingSec(activeExam);
 
     const navHtml = [];
     let answeredInSec = 0;
@@ -718,9 +1058,16 @@
       }
     });
     if ($('examAbortBtn')) $('examAbortBtn').addEventListener('click', function () {
-      if (window.confirm('确定放弃本场限时测验？当前未交卷进度将被清除。')) {
+      const warnText = activeExam && activeExam.kind === 'mock'
+        ? '确定放弃本场模考？放弃后本规格模考今日将不可再重开（明日零点解锁），当前未交卷进度将被清除。'
+        : '确定放弃本场限时测验？当前未交卷进度将被清除。';
+      if (window.confirm(warnText)) {
+        const curKind = activeExam ? activeExam.kind : null;
+        const curType = activeExam ? activeExam.examType : 'full';
         stopExamTimer(); Sound.stopSpeech();
-        activeExam = null; saveExamCheckpoint(null);
+        activeExam = null;
+        if (curKind === 'mock') recordMockAbandon(curType);
+        else saveExamCheckpoint(null, curKind);
         UI.renderTitle();
       }
     });
@@ -759,22 +1106,30 @@
   }
 
   function submitActiveExam(autoByTimer) {
-    if (!activeExam) return;
+    if (!activeExam) return null;
     flushCurrentQuestionTime();
     stopExamTimer();
     Sound.stopSpeech();
 
     const exam = activeExam;
     activeExam = null;
-    saveExamCheckpoint(null);
+    saveExamCheckpoint(null, exam.kind);
 
     const dummyRun = Engine.createQuickPracticeRun(exam.kind === 'mock' ? 'listening_dictation' : 'reading_tfng');
     const modeStats = {};
     const missedItems = [];
     let lCorrect = 0, lTotal = 0, rCorrect = 0, rTotal = 0;
+    let answeredCount = 0;
+    const todayStr = exam.date || todayLocalDate();
 
-    exam.questions.forEach(function (q) {
-      const ev = evaluateExamQuestion(q, exam.answers[q.uid]);
+    exam.questions.forEach(function (strippedQ) {
+      // Re-hydrate official answer key from authoritative SpireData at grading time (never trusted from localStorage!)
+      const q = resolveOfficialAnswerKey(strippedQ);
+      const rawAns = exam.answers[q.uid];
+      const hasAns = rawAns !== undefined && String(rawAns).trim() !== '';
+      if (hasAns) answeredCount++;
+
+      const ev = evaluateExamQuestion(q, rawAns);
       const timeMs = Math.max(1000, Math.round(exam.timeByUid[q.uid] || 15000));
       if (!modeStats[q.mode]) modeStats[q.mode] = { mode: q.mode, total: 0, correct: 0, totalMs: 0 };
       modeStats[q.mode].total += 1;
@@ -792,7 +1147,16 @@
       if (q.paraphrase && q.paraphrase.stem && q.paraphrase.match) {
         Engine.recordParaphrase(q.paraphrase.stem, q.paraphrase.match, q.topic);
       }
-      if (!ev.ok) {
+      if (ev.ok) {
+        // Advance SRS & Nemesis when a previously missed card is answered right under strict exam conditions!
+        if (global.SpireSRS && typeof global.SpireSRS.getCard === 'function' && global.SpireSRS.getCard(q.mode + ':' + q.itemId, todayStr)) {
+          const targetSec = Engine.getTargetSec(q.mode);
+          global.SpireSRS.recordReview(q.mode + ':' + q.itemId, {
+            kind: 'mistake', mode: q.mode, itemId: q.itemId, parentId: q.parentId, subIndex: q.subIndex,
+            correct: true, timeMs: timeMs, targetSec: targetSec, fastClean: timeMs <= targetSec * 700, date: todayStr
+          });
+        }
+      } else {
         Engine.recordMistake({
           mode: q.mode, itemId: q.itemId, parentId: q.parentId, subIndex: q.subIndex,
           label: q.promptTitle, trap: (Engine.ROOM_META[q.mode] && Engine.ROOM_META[q.mode].label) || q.mode,
@@ -801,6 +1165,10 @@
         missedItems.push({ q: q, userDisplay: ev.userDisplay, attemptId: att.attemptId, selectedTag: '' });
       }
     });
+
+    const totalQuestions = Math.max(1, exam.questions.length);
+    const answerRate = answeredCount / totalQuestions;
+    const meetsAnswerThreshold = answerRate >= 0.8;
 
     // Compute weakest reading type for timed_reading & adaptive task flow
     const readingModes = ['reading_tfng', 'reading_heading', 'reading_summary', 'reading_synonym'];
@@ -814,45 +1182,86 @@
     });
 
     let calRes = null;
+    let checkinRes = null;
+    let readingWritebackRes = null;
     if (exam.kind === 'mock') {
-      calRes = Engine.recordMockCalibration({
-        examType: exam.examType,
-        listeningCorrect: lCorrect, listeningTotal: Math.max(1, lTotal),
-        readingCorrect: rCorrect, readingTotal: Math.max(1, rTotal),
-        durationSec: exam.totalElapsedSec
-      });
-      if (global.SpireDiscipline && global.SpireDiscipline.completeMockCheckin) {
-        const chk = global.SpireDiscipline.completeMockCheckin({
-          answered: lTotal + rTotal, correct: lCorrect + rCorrect, focusSec: exam.totalElapsedSec
+      if (meetsAnswerThreshold) {
+        calRes = Engine.recordMockCalibration({
+          examType: exam.examType,
+          date: todayStr,
+          listeningCorrect: lCorrect, listeningTotal: Math.max(1, lTotal),
+          readingCorrect: rCorrect, readingTotal: Math.max(1, rTotal),
+          durationSec: exam.totalElapsedSec
         });
-        if (chk && chk.bonusXp > 0) UI.awardCultivation(chk.bonusXp, false);
+        if (global.SpireDiscipline && global.SpireDiscipline.completeMockCheckin) {
+          checkinRes = global.SpireDiscipline.completeMockCheckin({
+            date: todayStr,
+            total: totalQuestions,
+            answered: answeredCount,
+            correct: lCorrect + rCorrect,
+            focusSec: exam.totalElapsedSec
+          });
+          if (checkinRes && checkinRes.ok && checkinRes.bonusXp > 0) UI.awardCultivation(checkinRes.bonusXp, false);
+        }
+        // Same-day idempotency on mock base XP
+        const baseRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+          ? global.SpireDiscipline.evaluateReward({ itemKey: 'mock_base:' + exam.examType + ':' + todayStr, date: todayStr, commit: true })
+          : { factor: 1 };
+        const baseXp = Math.round((exam.examType === 'full' ? 50 : 30) * baseRf.factor);
+        if (baseXp > 0) UI.awardCultivation(baseXp, false);
       }
-      UI.awardCultivation(exam.examType === 'full' ? 50 : 30, false);
     } else {
       Engine.recordTimedReadingSession({
+        date: todayStr,
         title: '阅读整篇限时 20 分钟',
         correct: rCorrect, total: Math.max(1, rTotal),
         elapsedSec: exam.totalElapsedSec,
         weakestMode: weakestReadingMode,
         modeBreakdown: modeStats
       });
-      UI.awardCultivation(Math.max(10, rCorrect * 4), false);
+      const trRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+        ? global.SpireDiscipline.evaluateReward({ itemKey: 'timed_reading:' + todayStr, date: todayStr, commit: true })
+        : { factor: 1 };
+      const trXp = meetsAnswerThreshold ? Math.round(Math.max(10, rCorrect * 4) * trRf.factor) : 0;
+      if (trXp > 0) UI.awardCultivation(trXp, false);
+      // Write back directly to today's Daily Reading segment so user never has to redo 8 reading questions!
+      if (meetsAnswerThreshold && global.SpireDiscipline && global.SpireDiscipline.completeReadingPassageProgress) {
+        readingWritebackRes = global.SpireDiscipline.completeReadingPassageProgress({
+          date: todayStr,
+          total: totalQuestions,
+          answered: answeredCount,
+          correct: rCorrect,
+          focusSec: exam.totalElapsedSec,
+          earnedXp: trXp
+        });
+        if (readingWritebackRes && readingWritebackRes.ok && readingWritebackRes.bonusXp > 0) {
+          UI.awardCultivation(readingWritebackRes.bonusXp, false);
+        }
+      }
     }
 
     Sound.SFX.victory();
     examResult = {
       kind: exam.kind,
       examType: exam.examType,
+      fromDaily: Boolean(exam.fromDaily),
       autoByTimer: Boolean(autoByTimer),
+      answeredCount: answeredCount,
+      totalQuestions: totalQuestions,
+      answerRate: answerRate,
+      meetsAnswerThreshold: meetsAnswerThreshold,
       lCorrect: lCorrect, lTotal: lTotal,
       rCorrect: rCorrect, rTotal: rTotal,
       elapsedSec: exam.totalElapsedSec,
       modeStats: modeStats,
       weakestReadingMode: weakestReadingMode,
       calibration: calRes,
+      checkinRes: checkinRes,
+      readingWritebackRes: readingWritebackRes,
       missedItems: missedItems
     };
     renderExamResultView();
+    return examResult;
   }
 
   function renderExamResultView() {
@@ -888,20 +1297,33 @@
         }).join('') + '</div>'
       : '<p class="muted-note">本场全部答对，零错题！</p>';
 
-    const summaryStatsHtml = isMock && r.calibration
+    const ansRatePct = Math.round((r.answerRate != null ? r.answerRate : 1) * 100);
+    const lRawBand = Engine.rawScoreToIeltsBand(r.lCorrect, Math.max(1, r.lTotal), 'listening');
+    const rRawBand = Engine.rawScoreToIeltsBand(r.rCorrect, Math.max(1, r.rTotal), 'reading');
+    const ovRawBand = Math.round(((lRawBand + rRawBand) / 2) * 2) / 2;
+
+    const summaryStatsHtml = isMock
       ? '<div class="summary-stats">' +
-          '<div><div class="sum-stat-label">听力模考成绩</div><div class="sum-stat-val">Band ' + r.calibration.entry.listeningBand.toFixed(1) + ' (' + r.lCorrect + '/' + r.lTotal + ')</div></div>' +
-          '<div><div class="sum-stat-label">阅读模考成绩</div><div class="sum-stat-val">Band ' + r.calibration.entry.readingBand.toFixed(1) + ' (' + r.rCorrect + '/' + r.rTotal + ')</div></div>' +
-          '<div><div class="sum-stat-label">听读模考均分</div><div class="sum-stat-val">Band ' + r.calibration.entry.overallBand.toFixed(1) + '</div></div>' +
-          '<div><div class="sum-stat-label">总耗时</div><div class="sum-stat-val">' + formatMmSs(r.elapsedSec) + '</div></div>' +
+          '<div><div class="sum-stat-label">听力模考成绩</div><div class="sum-stat-val">Band ' + lRawBand.toFixed(1) + ' (' + r.lCorrect + '/' + r.lTotal + ')</div></div>' +
+          '<div><div class="sum-stat-label">阅读模考成绩</div><div class="sum-stat-val">Band ' + rRawBand.toFixed(1) + ' (' + r.rCorrect + '/' + r.rTotal + ')</div></div>' +
+          '<div><div class="sum-stat-label">听读模考均分</div><div class="sum-stat-val">Band ' + ovRawBand.toFixed(1) + '</div></div>' +
+          '<div><div class="sum-stat-label">有效作答率 / 耗时</div><div class="sum-stat-val">' + ansRatePct + '% · ' + formatMmSs(r.elapsedSec) + '</div></div>' +
         '</div>' +
-        '<div class="daily-encourage-note">已用本次模考真实成绩自动校准七维 Elo → Band 映射（累计校准 ' + r.calibration.calibration.sampleCount + ' 次），可点下方进入诊断页查看校准后的 Elo 与预估 Band。</div>'
+        (r.meetsAnswerThreshold && r.calibration
+          ? '<div class="daily-encourage-note">已用本次模考真实成绩自动校准七维 Elo → Band 映射（累计校准 ' + r.calibration.calibration.sampleCount + ' 次），可点下方进入诊断页查看校准后的 Elo 与预估 Band。</div>'
+          : '<div class="daily-encourage-note">本场有效作答率 ' + ansRatePct + '%（低于 80% 打卡与校准门槛），未计入模考打卡与 Elo 校准；请先复盘错题，下次完整作答后再来校准真实水平！</div>')
       : '<div class="summary-stats">' +
           '<div><div class="sum-stat-label">整篇阅读正确率</div><div class="sum-stat-val">' + Math.round((r.rCorrect / Math.max(1, r.rTotal)) * 100) + '% (' + r.rCorrect + '/' + r.rTotal + ')</div></div>' +
           '<div><div class="sum-stat-label">总耗时 / 20:00 限时</div><div class="sum-stat-val">' + formatMmSs(r.elapsedSec) + ' / 20:00</div></div>' +
           '<div><div class="sum-stat-label">识别最弱题型</div><div class="sum-stat-val">' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].short) || '均衡') + '</div></div>' +
         '</div>' +
-        '<div class="daily-encourage-note">系统已记录各阅读题型正确率与耗时，明日/后续任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。</div>';
+        (r.readingWritebackRes && r.readingWritebackRes.readingCompleted
+          ? '<div class="daily-encourage-note">✓ 已自动同步完成「今日修行」阅读任务段，无需重复刷阅读题！明日任务流也将优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。</div>'
+          : '<div class="daily-encourage-note">' + (r.meetsAnswerThreshold ? ('系统已记录各阅读题型正确率与耗时，明日任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。') : ('本场有效作答率 ' + ansRatePct + '%（低于 80% 门槛），未回写今日阅读段进度。')) + '</div>');
+
+    const continueDailyBtnHtml = (!isMock && r.readingWritebackRes && r.readingWritebackRes.readingCompleted && UI.openDailyFlow)
+      ? '<button type="button" class="primary-btn" id="examContinueDailyBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>继续今日下一段修行 →</button>'
+      : '';
 
     $('stage').innerHTML =
       '<div class="room-center"><section class="room-sheet daily-report-card">' +
@@ -912,10 +1334,18 @@
         '<h3 style="margin:18px 0 6px;">本场错题复盘（必须标注错因以驱动明日配比，剩余未标 ' + untaggedCount + ' 题）</h3>' +
         missedHtml +
         '<div class="title-actions" style="margin-top:18px;">' +
-          '<button type="button" class="primary-btn" id="examOpenDiagBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>' + (untaggedCount > 0 ? ('请先标注全部 ' + untaggedCount + ' 道错题错因') : '查看校准后七维诊断报告') + '</button>' +
+          continueDailyBtnHtml +
+          '<button type="button" class="' + (continueDailyBtnHtml ? 'ghost-btn' : 'primary-btn') + '" id="examOpenDiagBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>' + (untaggedCount > 0 ? ('请先标注全部 ' + untaggedCount + ' 道错题错因') : '查看校准后七维诊断报告') + '</button>' +
           '<button type="button" class="ghost-btn" id="examResultHomeBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>返回首页</button>' +
         '</div>' +
       '</section></div>';
+
+    if ($('examContinueDailyBtn') && UI.openDailyFlow) {
+      $('examContinueDailyBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        UI.openDailyFlow(null, false, true);
+      });
+    }
 
     document.querySelectorAll('[data-exam-err-idx]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -1001,10 +1431,15 @@
     const body = $('intensiveListenBody');
     if (!dlg || !body) return;
 
-    const hasRealClip = Boolean(item.audioId && typeof item.startSec === 'number' && typeof item.endSec === 'number' && Sound.hasAudioClip(item.audioId));
-    const timeBadge = (typeof item.startSec === 'number' && typeof item.endSec === 'number')
+    const hasTimeSpan = typeof item.startSec === 'number' && typeof item.endSec === 'number';
+    const hasRealClip = Boolean(item.audioId && hasTimeSpan && Sound.hasAudioClip(item.audioId));
+    const isMapItem = Boolean(item.mode === 'listening_map' || Array.isArray(item.missions));
+    const timeBadge = hasTimeSpan
       ? ('定位时间点：' + formatMmSs(item.startSec) + ' – ' + formatMmSs(item.endSec) + (hasRealClip ? '（剑雅原声 MP3 已就绪）' : '（公网版使用精听语音回放）'))
-      : '精听逐句回放与原文对照';
+      : (isMapItem ? '方位原文精听与关键词复盘（地图题无时间戳切片）' : '精听逐句回放与原文对照');
+    if ($('intensiveListenTitle')) {
+      $('intensiveListenTitle').textContent = hasTimeSpan ? '听力精听闭环 · 原声时间点与原文对照' : '听力精听闭环 · 原文精听与关键词复盘';
+    }
 
     let transcriptHtml = '';
     if (Array.isArray(item.lines) && item.lines.length) {
@@ -1078,6 +1513,13 @@
     EXAM_STORE_KEY: EXAM_STORE_KEY,
     openMockExam: openMockExam,
     openTimedReading: openTimedReading,
+    startNewMockExam: startNewMockExam,
+    startNewTimedReading: startNewTimedReading,
+    submitActiveExam: submitActiveExam,
+    loadExamCheckpoint: loadExamCheckpoint,
+    getRemainingSec: getRemainingSec,
+    isMockAbandonedToday: isMockAbandonedToday,
+    recordMockAbandon: recordMockAbandon,
     openIntensiveListening: openIntensiveListening,
     bindGlobalExamEvents: bindGlobalExamEvents,
     stopExamTimer: stopExamTimer

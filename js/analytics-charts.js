@@ -150,8 +150,9 @@
 
       ctx.font = '600 10px "Segoe UI", "Microsoft YaHei UI", sans-serif';
       ctx.fillStyle = '#536f69';
-      const bandPart = s.band ? (' · B' + s.band) : '';
-      const subText = s.attempts > 0 ? (s.accuracy + '% · ' + s.elo + bandPart) : ('Elo ' + s.elo + bandPart);
+      const hasNumericBand = Boolean(s.band && /^\d\.\d$/.test(s.band));
+      const bandPart = hasNumericBand ? (' · B' + s.band) : ' · 样本不足';
+      const subText = s.attempts > 0 ? (s.accuracy + '% · ' + s.elo + bandPart) : ('样本不足');
       ctx.fillText(subText, lx, ly + 11);
     });
   }
@@ -316,7 +317,7 @@
     const subRows = (summary.subskills || []).map(function (s) {
       const accStr = s.attempts > 0 ? (s.accuracy + '%') : '待测';
       const secStr = s.attempts > 0 ? (s.avgSec + 's/' + s.targetSec + 's') : ('目标 ' + s.targetSec + 's');
-      const bandStr = s.band ? ('Band ' + s.band) : '-';
+      const bandStr = (s.band && /^\d\.\d$/.test(s.band)) ? ('Band ' + s.band) : '样本不足';
       const pillCls = s.attempts === 0 ? '' : (s.accuracy < 60 ? 'bad' : (s.accuracy >= 80 ? 'ok' : 'warn'));
       return '<div class="subskill-pill ' + pillCls + '">' +
         '<span class="subskill-name">' + s.short + '</span>' +

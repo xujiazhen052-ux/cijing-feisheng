@@ -177,6 +177,13 @@
       return;
     }
     const st = (e && e.state && e.state.spire) ? e.state : null;
+    if (state.view === 'daily' && (!st || st.view !== 'daily')) {
+      safeHistory('pushState', { spire: true, key: 'daily', view: 'daily', hash: '#daily' }, '#daily');
+      const dp = global.SpireDiscipline && global.SpireDiscipline.loadState ? global.SpireDiscipline.loadState().todayPlan : null;
+      if (dp && dp.pomoState === 'rest') showToast('强制 5 分钟呼吸休息期间不可后退跳过，如需结束请点下方「结束今日专注」');
+      else if (UI.requestExitFocus) UI.requestExitFocus();
+      return;
+    }
     if (st && st.modal && (!st.parentRoute || st.parentRoute === state.currentRouteKey)) {
       safeHistory('replaceState', Object.assign({ spire: true }, state.currentRoute), state.currentRoute.hash || '#home');
       return;
@@ -270,7 +277,6 @@
   }
 
   function stopRoundTimer() { if (state.timerIntervalId) { clearInterval(state.timerIntervalId); state.timerIntervalId = null; } }
-
   function startRoundTimer() {
     stopRoundTimer();
     const c = state.combat; if (!c) return;
@@ -307,7 +313,6 @@
     c.lastElapsedMs = Math.max(200, Date.now() - c.roundStartedAt);
     return c.lastElapsedMs;
   }
-
   function renderTimerPillHtml(mode) {
     const c = state.combat, target = Engine.getTargetSec(mode);
     const sec = (c && c.turnResolved && c.lastElapsedMs) ? (c.lastElapsedMs / 1000).toFixed(1) : (c && c.roundStartedAt ? Math.floor((Date.now() - c.roundStartedAt) / 1000) : 0);

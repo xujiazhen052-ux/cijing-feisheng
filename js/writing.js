@@ -3,6 +3,8 @@
 
   const STORAGE_KEY = 'synonym_spire_writing_v1';
   const SCHEMA_VERSION = 1;
+  const MIN_DRAFT_WORDS = { task1: 120, task2: 200 };
+  const OFFLINE_BAND_CAP = 6.0;
 
   /* ==================== Authentic IELTS Academic Task 1 (20 min) & Task 2 (40 min) Bank ==================== */
   const TASK1_PROMPTS = [
@@ -211,19 +213,28 @@
   function defaultStore() {
     return {
       version: SCHEMA_VERSION,
-      activeDraft: null,
-      essays: [] // [{ id, date, taskType, promptId, promptTitle, versions: [{ version, text, wordCount, band, scores, source, ts }], latestBand, improvedDelta }]
+      activeDailyDraft: null,      // Dedicated slot for Daily Task Flow writing
+      activeStandaloneDraft: null, // Dedicated slot for Standalone Writing Studio
+      activeDraft: null,           // Legacy mirror kept synced for backward compat
+      expiredDrafts: [],           // Preserves non-empty unfinished drafts across midnight rollover
+      essays: [] // [{ id, date, taskType, promptId, promptTitle, versions: [{ version, text, wordCount, band, scores, source, ts }], latestBand, latestSource, improvedDelta }]
     };
   }
 
   function sanitizeFeedback(fb) {
     if (!fb || typeof fb !== 'object') return null;
+    const isAi = fb.source === 'ai';
+    const maxB = isAi ? 9.0 : OFFLINE_BAND_CAP;
+    const capBand = function (val, fallback) {
+      return Math.min(maxB, clampBand(val, fallback));
+    };
     const sc = fb.scores && typeof fb.scores === 'object' ? fb.scores : {};
-    const TR = clampBand(sc.TR, 5.5);
-    const CC = clampBand(sc.CC, 5.5);
-    const LR = clampBand(sc.LR, 5.5);
-    const GRA = clampBand(sc.GRA, 5.5);
-    const overallBand = clampBand(fb.overallBand != null ? fb.overallBand : (TR + CC + LR + GRA) / 4, 5.5);
+    const TR = capBand(sc.TR, 5.5);
+    const CC = capBand(sc.CC, 5.5);
+    const LR = capBand(sc.LR, 5.5);
+    const GRA = capBand(sc.GRA, 5.5);
+    // Always derive overallBand from the 4 criterion scores (and cap offline estimates <= 6.0)
+    const overallBand = capBand((TR + CC + LR + GRA) / 4, 5.5);
     const edits = Array.isArray(fb.sentenceEdits)
       ? fb.sentenceEdits.filter(function (e) { return e && typeof e.original === 'string' && typeof e.revised === 'string'; }).slice(0, 12).map(function (e) {
           return {
@@ -235,7 +246,7 @@
         })
       : [];
     return {
-      source: fb.source === 'ai' ? 'ai' : 'local_fallback',
+      source: isAi ? 'ai' : 'local_fallback',
       overallBand: overallBand,
       scores: { TR: TR, CC: CC, LR: LR, GRA: GRA },
       summary: String(fb.summary || '').slice(0, 600),
@@ -251,6 +262,8 @@
     const taskType = raw.taskType === 'task1' ? 'task1' : 'task2';
     const prompt = getPromptById(raw.promptId, taskType, raw.date);
     const validPhases = ['draft', 'feedback', 'rewrite', 'done'];
+    const timeLimitSec = Number(raw.timeLimitSec) > 0 ? Math.min(3600, Math.round(Number(raw.timeLimitSec))) : prompt.timeLimitSec;
+    const elapsedSec = Math.max(0, Math.min(7200, Math.round(Number(raw.elapsedSec) || 0)));
     return {
       date: typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : formatDateKey(new Date()),
       taskType: taskType,
@@ -260,8 +273,9 @@
       v1Feedback: sanitizeFeedback(raw.v1Feedback),
       v2Text: String(raw.v2Text || '').slice(0, 12000),
       v2Feedback: sanitizeFeedback(raw.v2Feedback),
-      timeLimitSec: Number(raw.timeLimitSec) > 0 ? Math.min(3600, Math.round(Number(raw.timeLimitSec))) : prompt.timeLimitSec,
-      elapsedSec: Math.max(0, Math.min(7200, Math.round(Number(raw.elapsedSec) || 0))),
+      timeLimitSec: timeLimitSec,
+      elapsedSec: elapsedSec,
+      timeLocked: Boolean(raw.timeLocked) || elapsedSec >= timeLimitSec,
       fromDaily: Boolean(raw.fromDaily),
       updatedAt: String(raw.updatedAt || '')
     };
@@ -270,25 +284,39 @@
   function sanitizeStore(parsed) {
     const base = defaultStore();
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
-    base.activeDraft = sanitizeDraft(parsed.activeDraft);
+    const legacyDraft = sanitizeDraft(parsed.activeDraft);
+    base.activeDailyDraft = sanitizeDraft(parsed.activeDailyDraft);
+    base.activeStandaloneDraft = sanitizeDraft(parsed.activeStandaloneDraft);
+    // Migrate legacy single-slot activeDraft into the matching slot without losing work
+    if (legacyDraft) {
+      if (legacyDraft.fromDaily && !base.activeDailyDraft) base.activeDailyDraft = legacyDraft;
+      else if (!legacyDraft.fromDaily && !base.activeStandaloneDraft) base.activeStandaloneDraft = legacyDraft;
+    }
+    base.activeDraft = base.activeStandaloneDraft || base.activeDailyDraft || null;
+    if (Array.isArray(parsed.expiredDrafts)) {
+      base.expiredDrafts = parsed.expiredDrafts.map(sanitizeDraft).filter(Boolean).slice(0, 5);
+    }
     if (Array.isArray(parsed.essays)) {
       base.essays = parsed.essays.filter(function (e) {
         return e && typeof e === 'object' && typeof e.promptId === 'string' && Array.isArray(e.versions) && e.versions.length > 0;
       }).slice(0, 40).map(function (e) {
         const cleanVers = e.versions.slice(0, 10).map(function (v, idx) {
+          const isAi = v && v.source === 'ai';
+          const capB = function (val) { return Math.min(isAi ? 9.0 : OFFLINE_BAND_CAP, clampBand(val, 5.5)); };
           const sc = v && v.scores && typeof v.scores === 'object' ? v.scores : {};
+          const TR = capB(sc.TR), CC = capB(sc.CC), LR = capB(sc.LR), GRA = capB(sc.GRA);
           return {
             version: Number(v.version) || (idx + 1),
             text: String(v.text || '').slice(0, 10000),
             wordCount: Math.max(0, Math.round(Number(v.wordCount) || countWords(v.text))),
-            band: clampBand(v.band, 5.5),
-            scores: { TR: clampBand(sc.TR, 5.5), CC: clampBand(sc.CC, 5.5), LR: clampBand(sc.LR, 5.5), GRA: clampBand(sc.GRA, 5.5) },
-            source: v.source === 'ai' ? 'ai' : 'local_fallback',
+            band: capB(v.band),
+            scores: { TR: TR, CC: CC, LR: LR, GRA: GRA },
+            source: isAi ? 'ai' : 'local_fallback',
             ts: String(v.ts || '')
           };
         });
         const firstBand = cleanVers[0].band;
-        const lastBand = cleanVers[cleanVers.length - 1].band;
+        const lastVer = cleanVers[cleanVers.length - 1];
         return {
           id: String(e.id || ('essay_' + Math.random().toString(36).slice(2, 8))),
           date: typeof e.date === 'string' ? e.date.slice(0, 10) : formatDateKey(new Date()),
@@ -296,20 +324,39 @@
           promptId: String(e.promptId).slice(0, 40),
           promptTitle: String(e.promptTitle || e.promptId).slice(0, 90),
           versions: cleanVers,
-          latestBand: lastBand,
-          improvedDelta: Number((lastBand - firstBand).toFixed(1))
+          latestBand: lastVer.band,
+          latestSource: lastVer.source,
+          improvedDelta: Number((lastVer.band - firstBand).toFixed(1))
         };
       });
     }
     return base;
   }
 
-  function loadStore() {
+  function backupCorrupt(rawStr) {
+    if (global.SpireEngine && typeof global.SpireEngine.backupCorruptStorage === 'function') {
+      global.SpireEngine.backupCorruptStorage(STORAGE_KEY, rawStr);
+      return;
+    }
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      localStorage.setItem(STORAGE_KEY + '_corrupt_backup', JSON.stringify({ backedUpAt: new Date().toISOString(), raw: String(rawStr || '').slice(0, 200000) }));
+      notifyStorageError('写作存档异常，已将原始数据备份至独立备份键并安全恢复。');
+    } catch (e) {}
+  }
+
+  function loadStore() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultStore();
-      return sanitizeStore(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        backupCorrupt(raw);
+        return defaultStore();
+      }
+      return sanitizeStore(parsed);
     } catch (e) {
+      if (raw) backupCorrupt(raw);
       return defaultStore();
     }
   }
@@ -317,17 +364,21 @@
   function saveStore(st) {
     try {
       st.version = SCHEMA_VERSION;
+      st.activeDraft = st.activeStandaloneDraft || st.activeDailyDraft || null;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(st));
       return { ok: true };
     } catch (e) {
-      // Compact oldest essay full texts on quota pressure while keeping score curve intact
+      // Notify user before trimming older archived essays on quota pressure
       try {
         const compact = Object.assign({}, st);
+        if (Array.isArray(compact.expiredDrafts) && compact.expiredDrafts.length > 1) {
+          compact.expiredDrafts = compact.expiredDrafts.slice(0, 1);
+        }
         if (Array.isArray(compact.essays) && compact.essays.length > 12) {
+          notifyStorageError('写作存档接近浏览器空间上限，将保留最近 12 篇完整版本记录并清理更早归档。');
           compact.essays = compact.essays.slice(0, 12);
         }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
-        notifyStorageError('写作存档接近浏览器空间上限，已自动保留最近 12 篇完整版本记录。');
         return { ok: true, compacted: true };
       } catch (e2) {
         notifyStorageError('写作草稿写入本地存储失败，请先复制当前作文文本以防丢失。');
@@ -336,22 +387,53 @@
     }
   }
 
-  /* ==================== Draft Lifecycle & Auto-Save ==================== */
+  /* ==================== Draft Lifecycle & Auto-Save (Daily vs Standalone Isolated + Cross-Day Safe) ==================== */
+  function getDraftSlotKey(fromDaily) {
+    return fromDaily ? 'activeDailyDraft' : 'activeStandaloneDraft';
+  }
+
+  function getActiveDraft(fromDaily) {
+    const st = loadStore();
+    return st[getDraftSlotKey(Boolean(fromDaily))] || null;
+  }
+
   function getOrCreateDraft(opts) {
     const o = opts || {};
-    const todayStr = o.date || formatDateKey(new Date());
+    const todayStr = (typeof o.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.date)) ? o.date : formatDateKey(new Date());
+    const fromDaily = Boolean(o.fromDaily);
+    const slotKey = getDraftSlotKey(fromDaily);
     const st = loadStore();
-    if (st.activeDraft && !o.forceNew) {
-      if (!o.taskType || st.activeDraft.taskType === o.taskType) {
-        if (!o.promptId || st.activeDraft.promptId === o.promptId) {
-          if (o.fromDaily) { st.activeDraft.fromDaily = true; saveStore(st); }
-          return st.activeDraft;
+    const existing = st[slotKey];
+
+    // Cross-day guard: NEVER reuse yesterday's draft as today's! Preserve non-empty old draft safely in expiredDrafts.
+    if (existing && existing.date !== todayStr) {
+      if ((existing.v1Text && existing.v1Text.trim()) || (existing.v2Text && existing.v2Text.trim())) {
+        if (!Array.isArray(st.expiredDrafts)) st.expiredDrafts = [];
+        st.expiredDrafts.unshift(existing);
+        if (st.expiredDrafts.length > 5) st.expiredDrafts.length = 5;
+      }
+      st[slotKey] = null;
+    }
+
+    const cur = st[slotKey];
+    if (cur && !o.forceNew && cur.date === todayStr) {
+      if (!o.taskType || cur.taskType === o.taskType) {
+        if (!o.promptId || cur.promptId === o.promptId) {
+          return cur;
         }
       }
     }
+
+    // Preserve replaced non-empty draft in expiredDrafts if user switches prompts
+    if (cur && o.forceNew && ((cur.v1Text && cur.v1Text.trim()) || (cur.v2Text && cur.v2Text.trim()))) {
+      if (!Array.isArray(st.expiredDrafts)) st.expiredDrafts = [];
+      st.expiredDrafts.unshift(cur);
+      if (st.expiredDrafts.length > 5) st.expiredDrafts.length = 5;
+    }
+
     const taskType = o.taskType === 'task1' ? 'task1' : 'task2';
     const prompt = getPromptById(o.promptId, taskType, todayStr);
-    st.activeDraft = {
+    const created = {
       date: todayStr,
       taskType: prompt.taskType,
       promptId: prompt.id,
@@ -362,51 +444,83 @@
       v2Feedback: null,
       timeLimitSec: prompt.timeLimitSec,
       elapsedSec: 0,
-      fromDaily: Boolean(o.fromDaily),
+      timeLocked: false,
+      fromDaily: fromDaily,
       updatedAt: new Date().toISOString()
     };
+    st[slotKey] = created;
     saveStore(st);
-    return st.activeDraft;
+    return created;
   }
 
-  function updateActiveDraft(patch) {
+  function updateActiveDraft(patch, fromDailyOverride) {
     const st = loadStore();
-    if (!st.activeDraft) return { ok: false };
-    Object.assign(st.activeDraft, patch, { updatedAt: new Date().toISOString() });
-    st.activeDraft = sanitizeDraft(st.activeDraft);
+    const isDaily = fromDailyOverride !== undefined
+      ? Boolean(fromDailyOverride)
+      : (patch && patch.fromDaily !== undefined ? Boolean(patch.fromDaily) : Boolean(!st.activeStandaloneDraft && st.activeDailyDraft));
+    const slotKey = getDraftSlotKey(isDaily);
+    if (!st[slotKey]) return { ok: false };
+    Object.assign(st[slotKey], patch, { fromDaily: isDaily, updatedAt: new Date().toISOString() });
+    st[slotKey] = sanitizeDraft(st[slotKey]);
     const res = saveStore(st);
-    return Object.assign({ draft: st.activeDraft }, res);
+    return Object.assign({ draft: st[slotKey] }, res);
   }
 
-  /* ==================== Revision Diff Guard (Anti-Farm Mandatory Rewrite Check) ==================== */
+  function validateDraftSubmission(text, taskType) {
+    const minW = taskType === 'task1' ? MIN_DRAFT_WORDS.task1 : MIN_DRAFT_WORDS.task2;
+    const wc = countWords(text);
+    if (wc < minW) {
+      return {
+        ok: false,
+        wordCount: wc,
+        minWords: minW,
+        error: (taskType === 'task1' ? 'Task 1' : 'Task 2') + ' 初稿至少需写出 ' + minW + ' 词（当前 ' + wc + ' 词）再提交批改，保证完整成篇。'
+      };
+    }
+    return { ok: true, wordCount: wc, minWords: minW };
+  }
+
+  /* ==================== Revision Diff Guard (Anti-Filler + Targeted sentenceEdits Verification) ==================== */
   function tokenizeForDiff(text) {
     return String(text || '').toLowerCase().replace(/[^a-z0-9'\s]/g, ' ').split(/\s+/).filter(Boolean);
+  }
+
+  function normalizeSentenceForMatch(text) {
+    return String(text || '').toLowerCase().replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
   function computeRevisionStats(v1Text, v2Text) {
     const t1 = tokenizeForDiff(v1Text);
     const t2 = tokenizeForDiff(v2Text);
-    if (!t2.length) return { changedWords: 0, changeRatio: 0, wordCountV2: 0 };
+    if (!t2.length) return { changedWords: 0, changeRatio: 0, wordCountV2: 0, addedWords: 0, addedUniqueRatio: 1 };
 
-    // Multiset symmetric difference gives robust real-edit measurement (ignores simple whitespace tricks)
     const c1 = {};
     const c2 = {};
     t1.forEach(function (w) { c1[w] = (c1[w] || 0) + 1; });
     t2.forEach(function (w) { c2[w] = (c2[w] || 0) + 1; });
     const allKeys = new Set(Object.keys(c1).concat(Object.keys(c2)));
     let diffTokens = 0;
+    let addedTotal = 0;
+    let addedDistinct = 0;
     allKeys.forEach(function (k) {
-      diffTokens += Math.abs((c1[k] || 0) - (c2[k] || 0));
+      const n1 = c1[k] || 0;
+      const n2 = c2[k] || 0;
+      diffTokens += Math.abs(n1 - n2);
+      if (n2 > n1) {
+        addedTotal += (n2 - n1);
+        addedDistinct += 1;
+      }
     });
-    const baseLen = Math.max(1, Math.min(t1.length || t2.length, t2.length));
     return {
       changedWords: Math.ceil(diffTokens / 2),
       changeRatio: Number((diffTokens / (t1.length + t2.length || 1)).toFixed(3)),
-      wordCountV2: countWords(v2Text)
+      wordCountV2: countWords(v2Text),
+      addedWords: addedTotal,
+      addedUniqueRatio: addedTotal > 0 ? Number((addedDistinct / addedTotal).toFixed(2)) : 1
     };
   }
 
-  function validateRewriteSubmission(v1Text, v2Text, taskType) {
+  function validateRewriteSubmission(v1Text, v2Text, taskType, v1Feedback) {
     const minRewrite = taskType === 'task1' ? 75 : 95;
     const stats = computeRevisionStats(v1Text, v2Text);
     if (stats.wordCountV2 < minRewrite) {
@@ -422,6 +536,41 @@
         stats: stats,
         error: '重修稿与初稿改动过少（仅变化约 ' + stats.changedWords + ' 词）。请对照逐句批改真正重写问题句或问题段后再交卷！'
       };
+    }
+    // Reject repetitive filler padding (e.g. pasting repeated words at the end)
+    if (stats.addedWords >= 10 && stats.addedUniqueRatio < 0.45) {
+      return {
+        ok: false,
+        stats: stats,
+        error: '检测到新增文本存在大量重复填充词（有效词汇丰富度仅 ' + Math.round(stats.addedUniqueRatio * 100) + '%），请真实修改原句而非堆砌重复词。'
+      };
+    }
+
+    // Targeted Error-Sentence Check: edits MUST actually modify the flagged sentenceEdits from v1Feedback
+    // (appending filler sentences at the bottom while leaving flagged error sentences untouched is rejected!)
+    const edits = (v1Feedback && Array.isArray(v1Feedback.sentenceEdits)) ? v1Feedback.sentenceEdits : [];
+    if (edits.length > 0) {
+      const normV1 = normalizeSentenceForMatch(v1Text);
+      const normV2 = normalizeSentenceForMatch(v2Text);
+      const verifiable = edits.filter(function (ed) {
+        const orig = normalizeSentenceForMatch(ed && ed.original);
+        return orig.length >= 12 && normV1.includes(orig);
+      });
+      if (verifiable.length > 0) {
+        let fixedCount = 0;
+        verifiable.forEach(function (ed) {
+          const orig = normalizeSentenceForMatch(ed.original);
+          if (!normV2.includes(orig)) fixedCount++;
+        });
+        const requiredFixes = Math.min(2, Math.max(1, Math.ceil(verifiable.length * 0.5)));
+        if (fixedCount < requiredFixes) {
+          return {
+            ok: false,
+            stats: stats,
+            error: '检测到批改指出的原错误句尚未修改（仅修改 ' + fixedCount + '/' + verifiable.length + ' 处，文末追加内容不算重修）。请对照逐句批改真正改写原问题句！'
+          };
+        }
+      }
     }
     return { ok: true, stats: stats };
   }
@@ -498,13 +647,14 @@
       });
     }
 
-    // Calibrated conservative scores (5.0 -> 7.0 range)
-    const lengthScore = wc >= minTarget ? 6.5 : (wc >= minTarget * 0.75 ? 6.0 : (wc >= minTarget * 0.5 ? 5.5 : 5.0));
-    const TR = clampBand(lengthScore + (paragraphs.length >= 3 ? 0.0 : -0.5), 5.0);
-    const CC = clampBand(5.0 + (paragraphs.length >= 3 ? 0.5 : 0) + (linkerHits >= 3 ? 1.0 : (linkerHits >= 1 ? 0.5 : 0)), 5.0);
-    const LR = clampBand(5.0 + (uniqueRatio >= 0.52 ? 1.0 : (uniqueRatio >= 0.44 ? 0.5 : 0)) + (wc >= minTarget ? 0.5 : 0) - (edits.filter(function (e) { return e.category === 'LR'; }).length * 0.25), 5.0);
-    const GRA = clampBand(5.0 + (complexHits >= 4 ? 1.0 : (complexHits >= 2 ? 0.5 : 0)) + (edits.filter(function (e) { return e.category === 'GRA'; }).length <= 1 ? 0.5 : -0.5), 5.0);
-    const overall = clampBand((TR + CC + LR + GRA) / 4, 5.5);
+    // Conservative offline heuristic scores strictly capped at Band 6.0 (never replaces AI examiner!)
+    const capOff = function (val) { return Math.min(OFFLINE_BAND_CAP, clampBand(val, 5.0)); };
+    const lengthScore = wc >= minTarget ? 6.0 : (wc >= minTarget * 0.75 ? 5.5 : (wc >= minTarget * 0.5 ? 5.0 : 4.5));
+    const TR = capOff(lengthScore + (paragraphs.length >= 3 ? 0.0 : -0.5));
+    const CC = capOff(4.5 + (paragraphs.length >= 3 ? 0.5 : 0) + (linkerHits >= 3 ? 1.0 : (linkerHits >= 1 ? 0.5 : 0)));
+    const LR = capOff(4.5 + (uniqueRatio >= 0.52 ? 1.0 : (uniqueRatio >= 0.44 ? 0.5 : 0)) + (wc >= minTarget ? 0.5 : 0) - (edits.filter(function (e) { return e.category === 'LR'; }).length * 0.25));
+    const GRA = capOff(4.5 + (complexHits >= 4 ? 1.0 : (complexHits >= 2 ? 0.5 : 0)) + (edits.filter(function (e) { return e.category === 'GRA'; }).length <= 1 ? 0.5 : -0.5));
+    const overall = capOff((TR + CC + LR + GRA) / 4);
 
     const strengths = [];
     if (wc >= minTarget) strengths.push('字数达标（' + wc + ' 词），任务完整度基础扎实。');
@@ -526,7 +676,7 @@
       source: 'local_fallback',
       overallBand: overall,
       scores: { TR: TR, CC: CC, LR: LR, GRA: GRA },
-      summary: '【离线规则初诊 · 预估 Band ' + overall.toFixed(1) + '】' + deltaNote + ' 字数 ' + wc + ' 词、分 ' + paragraphs.length + ' 段、衔接词 ' + linkerHits + ' 处。配置右上角 AI 接口后可获得考官级深度逐句精批。',
+      summary: '【离线估算 · Band ' + overall.toFixed(1) + '（封顶 6.0，不写入正式写作水平）】' + deltaNote + ' 字数 ' + wc + ' 词、分 ' + paragraphs.length + ' 段、衔接词 ' + linkerHits + ' 处。配置右上角 AI 接口后可获得官方四项深度精批。',
       strengths: strengths,
       priorityFixes: fixes,
       sentenceEdits: edits,
@@ -591,11 +741,13 @@
         }
       ],
       latestBand: draft.v2Feedback.overallBand,
+      latestSource: draft.v2Feedback.source,
       improvedDelta: Number((draft.v2Feedback.overallBand - draft.v1Feedback.overallBand).toFixed(1))
     };
     st.essays.unshift(entry);
     if (st.essays.length > 40) st.essays.length = 40;
-    st.activeDraft = Object.assign({}, draft, { phase: 'done', updatedAt: new Date().toISOString() });
+    const slotKey = getDraftSlotKey(Boolean(draft.fromDaily));
+    st[slotKey] = Object.assign({}, draft, { phase: 'done', updatedAt: new Date().toISOString() });
     const saveRes = saveStore(st);
     return { ok: saveRes.ok, entry: entry, essaysCount: st.essays.length };
   }
@@ -613,6 +765,7 @@
           promptTitle: essay.promptTitle,
           version: v.version,
           band: v.band,
+          source: v.source,
           scores: v.scores
         });
       });
@@ -623,21 +776,28 @@
   function getSummary() {
     const st = loadStore();
     const latest = st.essays[0] || null;
+    const latestAi = st.essays.find(function (e) { return e.latestSource === 'ai'; }) || null;
     const totalImproved = st.essays.filter(function (e) { return e.improvedDelta > 0; }).length;
     return {
       totalEssays: st.essays.length,
       latestBand: latest ? latest.latestBand : null,
+      latestSource: latest ? latest.latestSource : null,
+      latestAiBand: latestAi ? latestAi.latestBand : null,
       latestDelta: latest ? latest.improvedDelta : 0,
       improvedCount: totalImproved,
       essays: st.essays,
       curve: getScoreCurve(),
-      activeDraft: st.activeDraft
+      activeDraft: st.activeStandaloneDraft || st.activeDailyDraft || null,
+      activeDailyDraft: st.activeDailyDraft,
+      activeStandaloneDraft: st.activeStandaloneDraft
     };
   }
 
   global.SpireWriting = {
     STORAGE_KEY: STORAGE_KEY,
     SCHEMA_VERSION: SCHEMA_VERSION,
+    MIN_DRAFT_WORDS: MIN_DRAFT_WORDS,
+    OFFLINE_BAND_CAP: OFFLINE_BAND_CAP,
     TASK1_PROMPTS: TASK1_PROMPTS,
     TASK2_PROMPTS: TASK2_PROMPTS,
     setStorageErrorHandler: setStorageErrorHandler,
@@ -646,8 +806,10 @@
     getPromptById: getPromptById,
     loadStore: loadStore,
     saveStore: saveStore,
+    getActiveDraft: getActiveDraft,
     getOrCreateDraft: getOrCreateDraft,
     updateActiveDraft: updateActiveDraft,
+    validateDraftSubmission: validateDraftSubmission,
     computeRevisionStats: computeRevisionStats,
     validateRewriteSubmission: validateRewriteSubmission,
     evaluateLocally: evaluateLocally,

@@ -95,7 +95,7 @@
     loadNextRoundItem(false);
   }
 
-  function mountDailyCombatQuestion(mode, seg, forcedSrsCard) {
+  function mountDailyCombatQuestion(mode, seg, forcedSrsCard, restoredSnapshot) {
     cancelPendingAi();
     Sound.stopSpeech();
     UI.stopWaveAnim();
@@ -106,15 +106,17 @@
       state.run = Engine.createQuickPracticeRun(cleanMode);
       state.run.isDailyTaskRun = true;
       state.run.seenDailyNemesisKeys = [];
+      if (!Array.isArray(state.run.usedIds)) state.run.usedIds = [];
       if (global.SpireDiscipline && global.SpireDiscipline.getTodayEarnedKeys) {
         const earned = global.SpireDiscipline.getTodayEarnedKeys();
         earned.forEach(function (k) {
           const parts = String(k).split(':');
           const idPart = (parts.length > 1 ? parts.slice(1).join(':') : k).split('#')[0];
-          if (idPart && !state.run.usedItemIds.includes(idPart)) state.run.usedItemIds.push(idPart);
+          if (idPart && !state.run.usedIds.includes(idPart)) state.run.usedIds.push(idPart);
         });
       }
     }
+    if (!Array.isArray(state.run.usedIds)) state.run.usedIds = [];
     state.run.practiceMode = cleanMode;
     Engine.advanceReviewSeq();
 
@@ -161,6 +163,14 @@
       aiDiagnosing: false
     };
 
+    if (restoredSnapshot && Engine.resolveBankItem) {
+      const restored = Engine.resolveBankItem(restoredSnapshot.mode, restoredSnapshot.itemId, restoredSnapshot.parentId, restoredSnapshot.subIndex);
+      if (restored) {
+        if (restoredSnapshot.isNemesisRevenge) restored.isNemesisRevenge = true;
+        applyEncounterItem(restored);
+        return;
+      }
+    }
     if (forcedSrsCard && Engine.resolveBankItem) {
       const resolved = Engine.resolveBankItem(forcedSrsCard.mode, forcedSrsCard.itemId, forcedSrsCard.parentId, forcedSrsCard.subIndex);
       if (resolved) {
@@ -389,7 +399,11 @@
     const pickOpts = { excludeNemesisKeys: c.seenNemesisKeys };
     const cfg = API.loadConfig();
     const canAi = !c.isDailyTask && c.mode !== 'listening_map' && UI.isAiReady();
-    if (!c.isDailyTask && (forceAi || (cfg.autoAiRooms && canAi))) {
+    const isAutoAi = Boolean(!c.isDailyTask && !forceAi && cfg.autoAiRooms && canAi);
+    // Policy: Both manual AI reroll (forceAi) and automatic AI generation (autoAiRooms) are treated identically
+    // (usedAiReroll = true -> 0 XP & excluded from daily progress) so enabling autoAiRooms cannot farm infinite XP.
+    c.usedAiReroll = Boolean(forceAi || isAutoAi);
+    if (!c.isDailyTask && (forceAi || isAutoAi)) {
       const reqSeq = ++aiRequestSeq;
       const reqMode = c.mode;
       const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -409,14 +423,16 @@
           if (state.view !== 'combat' || state.combat !== c || reqSeq !== aiRequestSeq || c.mode !== reqMode) return;
           if (activeAiAbort === ac) activeAiAbort = null;
           c.loadingAi = false;
+          c.usedAiReroll = true;
           applyEncounterItem(aiItem);
-          UI.showToast('AI 已生成新题（Band ' + (aiItem.band || cfg.targetBand) + '）');
+          UI.showToast('AI 已生成新题（Band ' + (aiItem.band || cfg.targetBand) + '，AI 生成题供拓展练习不发修为）');
         })
         .catch(function (err) {
           if (state.view !== 'combat' || state.combat !== c || reqSeq !== aiRequestSeq || c.mode !== reqMode) return;
           if (activeAiAbort === ac) activeAiAbort = null;
           c.loadingAi = false;
           if (err && err.name === 'AbortError') return;
+          if (!forceAi) c.usedAiReroll = false; // Fell back cleanly to built-in static bank
           UI.showToast('AI 出题失败，已切换内置精编题库：' + (err && err.message ? err.message : '网络异常'));
           applyEncounterItem(Engine.pickFromBank(run, c.mode, !c.isQuickPractice && c.enemy.isElite, pickOpts));
         });
@@ -433,6 +449,18 @@
     c.usedHintThisRound = false;
     if (item && item.nemesisKey && !c.seenNemesisKeys.includes(item.nemesisKey)) {
       c.seenNemesisKeys.push(item.nemesisKey);
+    }
+    if (c.isDailyTask && item && item.id && global.SpireDiscipline && global.SpireDiscipline.saveActiveQuestionSnapshot) {
+      const subModes = ['reading_tfng', 'listening_map', 'reading_summary'];
+      const snapItemId = subModes.includes(c.mode) ? (item.id + '#' + c.subIndex) : item.id;
+      global.SpireDiscipline.saveActiveQuestionSnapshot({
+        kind: 'combat',
+        mode: c.mode,
+        itemId: snapItemId,
+        parentId: item.id,
+        subIndex: c.subIndex,
+        isNemesisRevenge: Boolean(item.isNemesisRevenge)
+      });
     }
 
     if (c.mode === 'reading_synonym') {
@@ -546,7 +574,8 @@
     if (opts.itemId) {
       const nem = Engine.progressNemesis(c.mode, opts.itemId, {
         usedHint: Boolean(c.usedHintThisRound || c.dictationHintRevealed),
-        overtime: Boolean(c.overtimeShieldTotal > 0)
+        overtime: Boolean(c.overtimeShieldTotal > 0),
+        timeMs: c.lastElapsedMs || 0
       });
       if (nem.wasNemesis) {
         run.runStats.nemesisDefeated += 1;
@@ -557,14 +586,18 @@
     }
 
     const antiFarmKey = opts.itemKey || (c.mode + ':' + (opts.itemId || (c.item && c.item.id) || ''));
+    const alreadyMastered = Boolean(!opts.singleHitOnly && global.SpireSRS && global.SpireSRS.isCardMastered && global.SpireSRS.isCardMastered(antiFarmKey));
+    const shouldCommitKey = opts.commitReward !== undefined ? Boolean(opts.commitReward) : !opts.singleHitOnly;
     const antiFarm = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
       ? global.SpireDiscipline.evaluateReward({
           itemKey: antiFarmKey,
+          correct: true,
+          alreadyMastered: alreadyMastered,
           usedHint: Boolean(c.usedHintThisRound || c.dictationHintRevealed),
           usedSlow: Boolean(c.usedSlowThisTurn),
           revealedTranscript: Boolean(c.mode === 'listening_distractor' && (c.revealedTranscriptThisRound || !c.blindMode)),
           usedAiReroll: Boolean(c.usedAiReroll),
-          commit: !opts.singleHitOnly
+          commit: shouldCommitKey
         })
       : { factor: 1, countsForDaily: true, duplicateToday: false, reason: '' };
     xpGain = Math.round(xpGain * antiFarm.factor);
@@ -614,13 +647,14 @@
     return { dmg: dmg, xpGain: allowedXp, countsForDaily: antiFarm.countsForDaily, duplicateToday: antiFarm.duplicateToday, extraNote: buildNote(allowedXp) };
   }
 
-  function notifyDailyResolution(c, ok, itemKey, dealRes) {
+  function notifyDailyResolution(c, ok, itemKey, dealRes, forceAdvanceOnComplete) {
     let countsForDaily = true;
-    if (ok && dealRes) {
+    if ((ok || forceAdvanceOnComplete) && dealRes) {
       countsForDaily = dealRes.countsForDaily !== false;
     } else if (!ok) {
       if (global.SpireDiscipline && global.SpireDiscipline.evaluateReward) {
-        const chk = global.SpireDiscipline.evaluateReward({ itemKey: itemKey, usedAiReroll: Boolean(c.usedAiReroll), commit: true });
+        // Wrong answer does NOT consume the same-day reward slot (correct: false records dailyWrongItems only)
+        const chk = global.SpireDiscipline.evaluateReward({ itemKey: itemKey, correct: false, usedAiReroll: Boolean(c.usedAiReroll), commit: true });
         countsForDaily = chk.countsForDaily !== false;
       } else {
         countsForDaily = !c.usedAiReroll;
@@ -629,7 +663,7 @@
     if (c.isDailyTask && global.SpireDailyView && global.SpireDailyView.handleDailyQuestionResolved) {
       c.dailyResolution = global.SpireDailyView.handleDailyQuestionResolved({
         correct: Boolean(ok),
-        xpGain: ok && dealRes ? (dealRes.xpGain || 0) : 0,
+        xpGain: (ok || forceAdvanceOnComplete) && dealRes ? (dealRes.xpGain || 0) : 0,
         countsForDaily: countsForDaily
       });
     }
@@ -1160,6 +1194,11 @@
       btn.addEventListener('click', function () {
         const nextMode = btn.getAttribute('data-switch-qp-mode');
         if (!nextMode || nextMode === c.mode) return;
+        // Mandatory Error-Cause Closure: do not allow switching modes while current wrong answer is untagged!
+        if (c.turnResolved && c.feedback && !c.feedback.ok && c.feedback.attemptId && !c.feedback.selectedErrorTag) {
+          UI.showToast('请先为本题选择 1 个错因标签，再切换题型！');
+          return;
+        }
         Sound.SFX.click();
         Sound.stopSpeech();
         c.mode = nextMode;
@@ -1543,7 +1582,12 @@
         Engine.recordParaphrase(pair.stem, pair.match, c.item.topic);
         Sound.SFX.shatter(s.matchedIds.length);
         if (!c.isQuickPractice) Arena.triggerShieldBreak();
-        dealDamageToEnemy(7, { singleHitOnly: true });
+        // Per-pair same-day idempotency prevents exiting & re-entering the same synonym set to farm per-pair XP
+        dealDamageToEnemy(7, {
+          singleHitOnly: true,
+          commitReward: true,
+          itemKey: 'reading_synonym:' + c.item.id + ':pair_' + l
+        });
         if (s.matchedIds.length >= s.pairs.length || (!c.isQuickPractice && c.enemy.hp <= 0)) { completeSynonymSweep(); return; }
       } else {
         s.mistakes = (s.mistakes || 0) + 1;
@@ -1565,23 +1609,25 @@
     const s = c.synonymState;
     const timeMs = UI.getRoundElapsedMs(); UI.stopRoundTimer();
     const allMatched = Boolean(s && s.matchedIds.length >= s.pairs.length);
-    const cleanSweep = Boolean(s && s.mistakes === 0 && allMatched);
+    const hasMistakes = Boolean(s && (s.mistakes || 0) > 0);
+    const cleanSweep = Boolean(allMatched && !hasMistakes);
     let eloRes = null;
-    if (allMatched || (s && s.mistakes > 0)) {
+    if (allMatched || hasMistakes) {
       eloRes = Engine.recordAttempt(state.run, {
         mode: 'reading_synonym', skill: 'reading', itemKey: c.item.id, band: c.item.band,
         sourceTag: c.item.sourceTag || c.item.topic, correct: cleanSweep, timeMs: timeMs,
         overtimeShield: c.overtimeShieldTotal || 0,
         usedHint: Boolean(c.usedHintThisRound || (s && s.usedHint)),
-        userAnswer: cleanSweep ? '全对无误' : (allMatched ? ('失误 ' + s.mistakes + ' 次') : '提前击杀'),
+        userAnswer: cleanSweep ? '全对无误' : (allMatched ? ('失误 ' + s.mistakes + ' 次') : ('提前击杀·失误 ' + s.mistakes + ' 次')),
         correctAnswer: c.item.topic
       });
     }
     const nemId = cleanSweep ? c.item.id : null;
+    const setItemKey = 'reading_synonym:' + c.item.id;
     const res = (c.isQuickPractice || c.enemy.hp > 0)
-      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId, itemKey: 'reading_synonym:' + c.item.id })
+      ? dealDamageToEnemy(18, { isCrit: cleanSweep && !(eloRes && eloRes.overtime), itemId: nemId, itemKey: setItemKey })
       : (nemId ? (function () {
-          const nem = Engine.progressNemesis(c.mode, nemId);
+          const nem = Engine.progressNemesis(c.mode, nemId, { timeMs: timeMs });
           if (nem.wasNemesis) UI.showToast(nem.sealed ? '旧错题连续答对 3 次，已移出错题本！' : ('旧错题复习成功！还差 ' + nem.remaining + ' 次'));
           return { dmg: 0, xpGain: 0, countsForDaily: true, extraNote: '' };
         })() : { dmg: 0, xpGain: 0, countsForDaily: true, extraNote: '' });
@@ -1593,8 +1639,10 @@
       ? '全部同义替换词组已自动收录进「同义替换本」。'
       : '全部词组已收录进「同义替换本」（零失误全配对才计入错题本消减）。';
 
+    // Mandatory error-cause gate MUST trigger whenever any mistake occurred (including early-kill!)
+    const feedbackOk = cleanSweep || (!hasMistakes && !allMatched);
     c.feedback = {
-      ok: cleanSweep || !allMatched,
+      ok: feedbackOk,
       attemptId: eloRes ? eloRes.attemptId : '',
       mode: c.mode,
       selectedErrorTag: '',
@@ -1605,7 +1653,8 @@
       title: titleText,
       bodyHtml: bodyText
     };
-    notifyDailyResolution(c, cleanSweep || !allMatched, 'reading_synonym:' + c.item.id, res);
+    // Completing full synonym set ALWAYS advances daily progress when not a same-day duplicate
+    notifyDailyResolution(c, cleanSweep, setItemKey, res, allMatched);
     renderCombatBody();
   }
 

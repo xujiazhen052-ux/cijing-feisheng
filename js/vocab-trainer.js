@@ -88,15 +88,21 @@
   }
 
   function loadProgress() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultProgress();
       const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (global.SpireEngine && global.SpireEngine.backupCorruptStorage) global.SpireEngine.backupCorruptStorage(STORAGE_KEY, raw);
+        return defaultProgress();
+      }
       const merged = Object.assign(defaultProgress(), parsed);
       merged.mastered = parsed.mastered && typeof parsed.mastered === 'object' ? parsed.mastered : {};
       merged.wrongMap = parsed.wrongMap && typeof parsed.wrongMap === 'object' ? parsed.wrongMap : {};
       return merged;
     } catch (e) {
+      if (raw && global.SpireEngine && global.SpireEngine.backupCorruptStorage) global.SpireEngine.backupCorruptStorage(STORAGE_KEY, raw);
       return defaultProgress();
     }
   }
@@ -175,6 +181,8 @@
   let sessionErrors = 0;
   let currentWordErrors = 0;
   let currentWordStartedAt = 0;
+  let currentWordPendingAttemptId = '';
+  let currentWordUsedSlow = false;
   let awaitingAdvance = false;
   let sessionFinished = false;
 
@@ -411,10 +419,21 @@
       const prev = progress.wrongMap[key] || { count: 0, lastTyped: '', lastAt: '', needReview: true };
       prev.count += 1;
       prev.lastTyped = rawVal.slice(0, 40);
-      prev.lastAt = new Date().toISOString().slice(0, 10);
+      prev.lastAt = (global.SpireEngine && global.SpireEngine.formatLocalDateKey) ? global.SpireEngine.formatLocalDateKey(new Date()) : new Date().toISOString().slice(0, 10);
       prev.needReview = true;
       progress.wrongMap[key] = prev;
       saveProgress(progress);
+      if (!currentWordPendingAttemptId && global.SpireEngine && global.SpireEngine.addPendingErrorTag) {
+        currentWordPendingAttemptId = 'vocab_err_' + key + '_' + Date.now().toString(36);
+        global.SpireEngine.addPendingErrorTag({
+          attemptId: currentWordPendingAttemptId,
+          mode: 'listening_dictation',
+          itemId: 'vocab:' + key,
+          label: '听写词：' + item.w,
+          userAnswer: rawVal.slice(0, 40),
+          correctAnswer: item.w
+        });
+      }
       if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
         global.SpireSRS.recordReview('vocab:' + key, {
           kind: 'vocab', mode: 'vocab', itemId: key, word: item.w, label: item.w,
@@ -462,16 +481,25 @@
 
     const rawXp = cleanFirstTry ? 3 : 1;
     const rf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
-      ? global.SpireDiscipline.evaluateReward({ itemKey: 'vocab:' + key, alreadyMastered: wasAlreadyMastered, commit: true })
+      ? global.SpireDiscipline.evaluateReward({
+          itemKey: 'vocab:' + key,
+          correct: true,
+          alreadyMastered: wasAlreadyMastered,
+          usedHint: !cleanFirstTry,
+          usedSlow: currentWordUsedSlow,
+          commit: true
+        })
       : { factor: 1, reason: '' };
-    const xpGain = Math.round(rawXp * rf.factor);
+    const savedOk = saveProgress(progress);
+    const xpGain = savedOk ? Math.round(rawXp * rf.factor) : 0;
     sessionXp += xpGain;
-    saveProgress(progress);
     let srsNote = '';
+    const elapsedMs = Math.max(500, Date.now() - (currentWordStartedAt || Date.now()));
     if (global.SpireSRS && typeof global.SpireSRS.recordReview === 'function') {
       const srsRes = global.SpireSRS.recordReview('vocab:' + key, {
         kind: 'vocab', mode: 'vocab', itemId: key, word: item.w, label: item.w,
-        correct: true, hadRetries: !cleanFirstTry, fastClean: cleanFirstTry, errorType: 'spelling_err'
+        correct: true, hadRetries: !cleanFirstTry, usedHint: !cleanFirstTry,
+        fastClean: cleanFirstTry && !currentWordUsedSlow && elapsedMs <= 7000, errorType: 'spelling_err'
       });
       if (srsRes && srsRes.nextIntervalDays) srsNote = 'SM-2：' + srsRes.nextIntervalDays + ' 天后复测';
     }
@@ -486,10 +514,12 @@
     showCorrectBanner(item, xpGain, res.variant, combinedNote);
     updateInlineStats();
 
-    advanceTimerId = setTimeout(function () {
+    const advanceToNextWord = function () {
       if (!mounted) return;
       awaitingAdvance = false;
       currentWordErrors = 0;
+      currentWordUsedSlow = false;
+      currentWordPendingAttemptId = '';
       cursor += 1;
       if (cursor >= queue.length) {
         sessionFinished = true;
@@ -502,7 +532,33 @@
           if (mounted && subTab === 'practice' && !sessionFinished) speakCurrentWord(0.94, true);
         }, 120);
       }
-    }, 760);
+    };
+
+    // Mandatory Error-Cause Closure for misspelled words: 1-click tag (没听清 / 拼写错) before moving on!
+    if (!cleanFirstTry && currentWordPendingAttemptId) {
+      const box = document.getElementById('vocabFlashBox');
+      const attToTag = currentWordPendingAttemptId;
+      if (box) {
+        const tagWrap = document.createElement('div');
+        tagWrap.style.marginTop = '8px';
+        tagWrap.innerHTML =
+          '<span class="muted-note">必选错因（点一下立即进入下一词）：</span>' +
+          '<button type="button" class="error-tag-chip" data-vocab-err-cause="missed_audio">没听清</button> ' +
+          '<button type="button" class="error-tag-chip" data-vocab-err-cause="spelling_err">拼写错</button>';
+        box.appendChild(tagWrap);
+        tagWrap.querySelectorAll('[data-vocab-err-cause]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const cid = b.getAttribute('data-vocab-err-cause');
+            if (global.SpireEngine && global.SpireEngine.tagAttemptError) global.SpireEngine.tagAttemptError(attToTag, cid);
+            if (global.SpireSRS && global.SpireSRS.updateCardErrorType) global.SpireSRS.updateCardErrorType('vocab:' + key, cid);
+            advanceToNextWord();
+          });
+        });
+      }
+      return;
+    }
+
+    advanceTimerId = setTimeout(advanceToNextWord, 760);
   }
 
   /* ==================== Rendering ==================== */
@@ -884,6 +940,7 @@
 
     const slowBtn = document.getElementById('vocabSlowBtn');
     if (slowBtn) slowBtn.addEventListener('click', function () {
+      currentWordUsedSlow = true;
       speakCurrentWord(0.75, false);
       const inp = document.getElementById('vocabInput');
       if (inp) inp.focus();

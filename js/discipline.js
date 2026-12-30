@@ -5,6 +5,11 @@
   const SCHEMA_VERSION = 1;
   const POMO_FOCUS_SEC = 25 * 60; // 1500s
   const POMO_REST_SEC = 5 * 60;   // 300s
+  const MIN_FULL_FOCUS_SEC = 35 * 60;  // 2100s effective focus threshold for Full daily check-in
+  const MIN_MIN10_FOCUS_SEC = 8 * 60;  // 480s effective focus threshold for 10-min check-in
+  const DEFAULT_FULL_ITEMS = 27;       // 8 review + 10 listening + 8 reading + 1 output
+  const MIN_FULL_SEGMENTS = 3;
+  const MIN_FULL_ITEMS = Math.ceil(DEFAULT_FULL_ITEMS * 0.6); // 17 items (60% of default full plan)
 
   const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
   const WEEKDAY_LABELS = {
@@ -297,7 +302,64 @@
       todayPlan: null,
       interruptions: [], // [{ date, ts, segmentId, segmentLabel, reason, note, elapsedSec }]
       dailyEarnedItems: {}, // { 'YYYY-MM-DD': { [itemKey]: 1 } }
+      dailyWrongItems: {},  // { 'YYYY-MM-DD': { [itemKey]: 1 } } (wrong attempts do NOT block reward slot)
       dailyReports: {} // { 'YYYY-MM-DD': reportObj }
+    };
+  }
+
+  function clampBandScore(val, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Number(Math.max(4.0, Math.min(9.0, n)).toFixed(1));
+  }
+
+  function getPlanBonusPolicy(dayCfg) {
+    const cfg = dayCfg || defaultDayTemplate('mon');
+    if (cfg.isMockDay) {
+      return {
+        fullEligible: true,
+        bonusRatio: 1.0,
+        enabledSegments: 1,
+        totalItems: 20,
+        defaultItems: DEFAULT_FULL_ITEMS,
+        minSegments: MIN_FULL_SEGMENTS,
+        minItems: MIN_FULL_ITEMS,
+        reason: ''
+      };
+    }
+    let enabledSegments = 0;
+    let totalItems = 0;
+    if (cfg.review && cfg.review.enabled) { enabledSegments++; totalItems += clampInt(cfg.review.count, 1, 20, 8); }
+    if (cfg.listening && cfg.listening.enabled) { enabledSegments++; totalItems += clampInt(cfg.listening.count, 1, 20, 10); }
+    if (cfg.reading && cfg.reading.enabled) { enabledSegments++; totalItems += clampInt(cfg.reading.count, 1, 20, 8); }
+    if (cfg.output && cfg.output.enabled) { enabledSegments++; totalItems += 1; }
+
+    const fullEligible = enabledSegments >= MIN_FULL_SEGMENTS && totalItems >= MIN_FULL_ITEMS;
+    if (fullEligible) {
+      return {
+        fullEligible: true,
+        bonusRatio: 1.0,
+        enabledSegments: enabledSegments,
+        totalItems: totalItems,
+        defaultItems: DEFAULT_FULL_ITEMS,
+        minSegments: MIN_FULL_SEGMENTS,
+        minItems: MIN_FULL_ITEMS,
+        reason: ''
+      };
+    }
+    const segRatio = enabledSegments / 4;
+    const itemRatio = totalItems / DEFAULT_FULL_ITEMS;
+    const rawRatio = Math.min(segRatio, itemRatio);
+    const bonusRatio = Number(Math.max(0.15, Math.min(0.85, rawRatio)).toFixed(2));
+    return {
+      fullEligible: false,
+      bonusRatio: bonusRatio,
+      enabledSegments: enabledSegments,
+      totalItems: totalItems,
+      defaultItems: DEFAULT_FULL_ITEMS,
+      minSegments: MIN_FULL_SEGMENTS,
+      minItems: MIN_FULL_ITEMS,
+      reason: '自定义计划仅 ' + enabledSegments + ' 段共 ' + totalItems + ' 题（低于满额下限：≥' + MIN_FULL_SEGMENTS + ' 段且 ≥' + MIN_FULL_ITEMS + ' 题），今日打卡奖金按比例折算为 ×' + bonusRatio + '（+' + Math.round(60 * bonusRatio) + ' 修为）'
     };
   }
 
@@ -307,6 +369,12 @@
     if (!validIds.includes(seg.id)) return null;
     const targetCount = clampInt(seg.targetCount, 1, 30, 4);
     const doneCount = clampInt(seg.doneCount, 0, targetCount, 0);
+    const outputKind = ['writing', 'speaking', 'both'].includes(seg.outputKind) ? seg.outputKind : 'writing';
+    const writingDone = Boolean(seg.writingDone);
+    const speakingDone = Boolean(seg.speakingDone);
+    const isCompleted = (seg.id === 'output' && outputKind === 'both')
+      ? (Boolean(seg.completed) || (writingDone && speakingDone))
+      : (Boolean(seg.completed) || doneCount >= targetCount);
     return {
       id: seg.id,
       label: String(seg.label || seg.id).slice(0, 40),
@@ -314,9 +382,11 @@
       targetMinutes: clampInt(seg.targetMinutes, 5, 90, 20),
       targetCount: targetCount,
       doneCount: doneCount,
-      completed: Boolean(seg.completed) || doneCount >= targetCount,
+      completed: isCompleted,
       focus: String(seg.focus || 'mixed').slice(0, 32),
-      outputKind: ['writing', 'speaking', 'both'].includes(seg.outputKind) ? seg.outputKind : 'writing',
+      outputKind: outputKind,
+      writingDone: writingDone,
+      speakingDone: speakingDone,
       promptId: String(seg.promptId || '').slice(0, 40),
       draftText: String(seg.draftText || '').slice(0, 8000),
       checkedRubric: Array.isArray(seg.checkedRubric) ? seg.checkedRubric.filter(function (x) { return Number.isInteger(x) && x >= 0 && x < 8; }) : [],
@@ -325,21 +395,67 @@
     };
   }
 
+  function sanitizeActiveQuestionSnapshot(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (raw.kind === 'srs_vocab' && typeof raw.word === 'string' && raw.word.trim()) {
+      return {
+        kind: 'srs_vocab',
+        cardId: String(raw.cardId || ('vocab:' + raw.word.toLowerCase())).slice(0, 96),
+        word: String(raw.word).trim().slice(0, 48)
+      };
+    }
+    if (raw.kind === 'combat' && typeof raw.mode === 'string' && typeof raw.itemId === 'string' && raw.itemId.trim()) {
+      return {
+        kind: 'combat',
+        mode: String(raw.mode).slice(0, 32),
+        itemId: String(raw.itemId).slice(0, 80),
+        parentId: String(raw.parentId || raw.itemId.split('#')[0]).slice(0, 80),
+        subIndex: clampInt(raw.subIndex, 0, 99, 0),
+        isNemesisRevenge: Boolean(raw.isNemesisRevenge)
+      };
+    }
+    return null;
+  }
+
   function sanitizeTodayPlan(raw) {
     if (!raw || typeof raw !== 'object' || typeof raw.date !== 'string' || !parseDateKey(raw.date)) return null;
     const segs = Array.isArray(raw.segments) ? raw.segments.map(sanitizeSegment).filter(Boolean) : [];
     if (!segs.length) return null;
     const mode = raw.mode === 'min10' ? 'min10' : 'full';
     const activeIdx = clampInt(raw.activeSegmentIndex, 0, segs.length - 1, 0);
+    const pomoState = raw.pomoState === 'rest' ? 'rest' : 'focus';
+    let restStartedAt = clampInt(raw.restStartedAt, 0, Number.MAX_SAFE_INTEGER, 0);
+    let restEndAt = clampInt(raw.restEndAt, 0, Number.MAX_SAFE_INTEGER, 0);
+    if (pomoState === 'rest') {
+      // Cap restEndAt to at most POMO_REST_SEC (5 min) from start/now to prevent super-long clock-glitch softlocks
+      if (restStartedAt > 0 && restEndAt > restStartedAt + POMO_REST_SEC * 1000) {
+        restEndAt = restStartedAt + POMO_REST_SEC * 1000;
+      } else if (restStartedAt === 0 && restEndAt > Date.now() + POMO_REST_SEC * 1000 + 5000) {
+        restEndAt = Date.now() + POMO_REST_SEC * 1000;
+      }
+    } else {
+      restStartedAt = 0;
+      restEndAt = 0;
+    }
+    const rawBonusScale = Number(raw.bonusScale);
+    const bonusScale = Number.isFinite(rawBonusScale) ? Number(Math.max(0.15, Math.min(1.0, rawBonusScale)).toFixed(2)) : 1.0;
+    const fastRushPending = Boolean(raw.fastRushPending);
     return {
       date: raw.date,
       weekday: WEEKDAY_KEYS.includes(raw.weekday) ? raw.weekday : getWeekdayKey(raw.date),
       mode: mode,
       upgradedFromMin10: Boolean(raw.upgradedFromMin10),
+      downgradedFromFull: Boolean(raw.downgradedFromFull),
+      bonusScale: bonusScale,
+      bonusScaleReason: String(raw.bonusScaleReason || '').slice(0, 140),
       segments: segs,
       activeSegmentIndex: activeIdx,
       started: Boolean(raw.started),
-      completed: Boolean(raw.completed) || segs.every(function (s) { return s.completed; }),
+      completed: Boolean(raw.completed) && !fastRushPending,
+      fastRushPending: fastRushPending,
+      fastRushHeldXp: clampInt(raw.fastRushHeldXp, 0, 50000, 0),
+      fastRushHeldApplied: Boolean(raw.fastRushHeldApplied),
+      mockCheckinClaimed: Boolean(raw.mockCheckinClaimed),
       bonusClaimedRatio: Math.max(0, Math.min(1, Number(raw.bonusClaimedRatio) || 0)),
       totalFocusSec: clampInt(raw.totalFocusSec, 0, 86400, 0),
       answeredCount: clampInt(raw.answeredCount, 0, 2000, 0),
@@ -347,8 +463,10 @@
       xpEarnedToday: clampInt(raw.xpEarnedToday, 0, 50000, 0),
       pomoFocusSec: clampInt(raw.pomoFocusSec, 0, POMO_FOCUS_SEC, 0),
       pomoCyclesDone: clampInt(raw.pomoCyclesDone, 0, 30, 0),
-      pomoState: raw.pomoState === 'rest' ? 'rest' : 'focus',
-      restEndAt: clampInt(raw.restEndAt, 0, Number.MAX_SAFE_INTEGER, 0),
+      pomoState: pomoState,
+      restStartedAt: restStartedAt,
+      restEndAt: restEndAt,
+      activeQuestionSnapshot: sanitizeActiveQuestionSnapshot(raw.activeQuestionSnapshot),
       updatedAt: String(raw.updatedAt || '')
     };
   }
@@ -361,15 +479,15 @@
       const cb = parsed.profile.currentBand || {};
       const tb = parsed.profile.targetBand || {};
       base.profile.currentBand = {
-        overall: Number(cb.overall) || 5.5,
-        listening: Number(cb.listening) || 5.0,
-        reading: Number(cb.reading) || 5.5,
-        writing: Number(cb.writing) || 5.0,
-        speaking: Number(cb.speaking) || 6.0
+        overall: clampBandScore(cb.overall, 5.5),
+        listening: clampBandScore(cb.listening, 5.0),
+        reading: clampBandScore(cb.reading, 5.5),
+        writing: clampBandScore(cb.writing, 5.0),
+        speaking: clampBandScore(cb.speaking, 6.0)
       };
       base.profile.targetBand = {
-        overall: Number(tb.overall) || 6.5,
-        minSub: Number(tb.minSub) || 6.0
+        overall: clampBandScore(tb.overall, 6.5),
+        minSub: clampBandScore(tb.minSub, 6.0)
       };
       base.profile.examDate = (typeof parsed.profile.examDate === 'string' && parseDateKey(parsed.profile.examDate))
         ? parsed.profile.examDate : '';
@@ -403,7 +521,8 @@
             correct: clampInt(rec.correct, 0, 2000, 0),
             xpEarned: clampInt(rec.xpEarned, 0, 50000, 0),
             checkedIn: Boolean(rec.checkedIn),
-            shieldProtected: Boolean(rec.shieldProtected)
+            shieldProtected: Boolean(rec.shieldProtected),
+            mockCheckinDone: Boolean(rec.mockCheckinDone)
           };
         });
         base.streak.history = cleanHist;
@@ -441,6 +560,18 @@
       });
     }
 
+    if (parsed.dailyWrongItems && typeof parsed.dailyWrongItems === 'object' && !Array.isArray(parsed.dailyWrongItems)) {
+      Object.keys(parsed.dailyWrongItems).filter(parseDateKey).sort().slice(-7).forEach(function (dk) {
+        const map = parsed.dailyWrongItems[dk];
+        if (!map || typeof map !== 'object') return;
+        const cleanMap = {};
+        Object.keys(map).slice(0, 400).forEach(function (ik) {
+          if (typeof ik === 'string' && ik) cleanMap[ik] = 1;
+        });
+        base.dailyWrongItems[dk] = cleanMap;
+      });
+    }
+
     if (parsed.dailyReports && typeof parsed.dailyReports === 'object' && !Array.isArray(parsed.dailyReports)) {
       const keys = Object.keys(parsed.dailyReports).filter(parseDateKey).sort().slice(-30);
       keys.forEach(function (dk) {
@@ -452,12 +583,30 @@
     return base;
   }
 
-  function loadState() {
+  function backupCorrupt(rawStr) {
+    if (global.SpireEngine && typeof global.SpireEngine.backupCorruptStorage === 'function') {
+      global.SpireEngine.backupCorruptStorage(STORAGE_KEY, rawStr);
+      return;
+    }
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      localStorage.setItem(STORAGE_KEY + '_corrupt_backup', JSON.stringify({ backedUpAt: new Date().toISOString(), raw: String(rawStr || '').slice(0, 200000) }));
+      notifyStorageError('自律打卡存档异常，已备份原始数据至独立备份键并安全恢复默认值。');
+    } catch (e) {}
+  }
+
+  function loadState() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
-      return sanitizeState(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        backupCorrupt(raw);
+        return defaultState();
+      }
+      return sanitizeState(parsed);
     } catch (e) {
+      if (raw) backupCorrupt(raw);
       return defaultState();
     }
   }
@@ -468,23 +617,31 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(st));
       return { ok: true };
     } catch (e) {
-      // Compact older reports/interruptions on quota pressure and retry once
+      // Notify before trimming archived reports/interruptions on quota pressure
       try {
         const compact = Object.assign({}, st);
+        let trimmedNotes = [];
         if (Array.isArray(compact.interruptions) && compact.interruptions.length > 40) {
+          trimmedNotes.push('中断日志保留最新 40 条');
           compact.interruptions = compact.interruptions.slice(0, 40);
         }
         if (compact.dailyReports && typeof compact.dailyReports === 'object') {
-          const keepKeys = Object.keys(compact.dailyReports).sort().slice(-7);
-          const trimmed = {};
-          keepKeys.forEach(function (k) { trimmed[k] = compact.dailyReports[k]; });
-          compact.dailyReports = trimmed;
+          const allKeys = Object.keys(compact.dailyReports).sort();
+          if (allKeys.length > 7) {
+            trimmedNotes.push('历史战报保留最新 7 天');
+            const keepKeys = allKeys.slice(-7);
+            const trimmed = {};
+            keepKeys.forEach(function (k) { trimmed[k] = compact.dailyReports[k]; });
+            compact.dailyReports = trimmed;
+          }
+        }
+        if (trimmedNotes.length) {
+          notifyStorageError('自律记录存储接近上限，正在精简旧归档（' + trimmedNotes.join('、') + '）以保住当前进度。');
         }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
-        notifyStorageError('自律记录存储空间接近上限，已自动精简较早的战报归档。');
         return { ok: true, compacted: true };
       } catch (e2) {
-        notifyStorageError('自律与打卡数据写入失败（浏览器存储不可用或已满），请检查存储空间。');
+        notifyStorageError('自律与打卡数据写入失败（浏览器存储不可用或已满），本次打卡未结算，请先清理空间。');
         return { ok: false, error: (e2 && e2.message) || 'discipline_save_failed' };
       }
     }
@@ -495,20 +652,24 @@
     const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
     const st = loadState();
     const sk = st.streak;
-    const thisWeek = getIsoWeekKey(todayStr);
     let mutated = false;
 
     if (sk.lastCheckinDate && sk.lastCheckinDate !== todayStr) {
       const gap = diffDays(sk.lastCheckinDate, todayStr);
+      // Clock rollback guard (gap < 0): never reset or corrupt streak when system clock moves backward!
+      if (gap < 0) {
+        return getStreakSummary(todayStr, st);
+      }
       if (gap === 2) {
-        // Missed exactly 1 day (yesterday) -> auto-apply weekly Shield if unused this week!
-        const shieldAvailable = sk.shieldUsedWeek !== thisWeek;
+        // Missed exactly 1 day (yesterday) -> charge Shield to the MISSED DAY'S ISO week (NOT today's week!)
         const yesterdayDt = parseDateKey(todayStr);
         yesterdayDt.setDate(yesterdayDt.getDate() - 1);
         const yesterdayKey = formatDateKey(yesterdayDt);
+        const missedWeek = getIsoWeekKey(yesterdayKey);
+        const shieldAvailable = sk.shieldUsedWeek !== missedWeek;
 
         if (shieldAvailable && sk.currentDays > 0) {
-          sk.shieldUsedWeek = thisWeek;
+          sk.shieldUsedWeek = missedWeek;
           sk.lastCheckinDate = yesterdayKey;
           sk.history[yesterdayKey] = Object.assign({
             mode: 'full', completedSegments: 0, totalSegments: 4,
@@ -516,7 +677,7 @@
             checkedIn: false, shieldProtected: true
           }, sk.history[yesterdayKey] || {}, { shieldProtected: true });
           sk.shieldNoticeDate = todayStr;
-          sk.shieldNoticeText = '昨日「护签符」已自动生效，为你保住了连续 ' + sk.currentDays + ' 天打卡！今天哪怕只练 10 分钟就能稳住节奏。';
+          sk.shieldNoticeText = '昨日（' + yesterdayKey + '）已自动启用所在周「护签符」，为你保住了连续 ' + sk.currentDays + ' 天打卡！今天哪怕只练 10 分钟就能稳住节奏。';
           mutated = true;
         } else if (sk.currentDays > 0) {
           const prevDays = sk.currentDays;
@@ -544,11 +705,11 @@
     const sk = st.streak;
     const thisWeek = getIsoWeekKey(todayStr);
 
-    // Count checked-in days in current Monday..Sunday week
+    // Count checked-in days in current Monday..Sunday week; compute completion rate over ELAPSED days (Mon done = 100%, not 14%)
     const todayDt = parseDateKey(todayStr);
     const dayOfWeek = todayDt.getDay() || 7; // Mon=1..Sun=7
     let weekDone = 0;
-    let weekDaysElapsed = dayOfWeek;
+    const weekDaysElapsed = dayOfWeek;
     const weekSlots = [];
     for (let i = 1; i <= 7; i++) {
       const d = new Date(todayDt.getTime());
@@ -570,7 +731,7 @@
       noticeText: sk.shieldNoticeDate === todayStr ? sk.shieldNoticeText : '',
       weekDone: weekDone,
       weekDaysElapsed: weekDaysElapsed,
-      weekRatePct: Math.round((weekDone / 7) * 100),
+      weekRatePct: Math.min(100, Math.round((weekDone / Math.max(1, weekDaysElapsed)) * 100)),
       weekSlots: weekSlots
     };
   }
@@ -602,6 +763,8 @@
     } else if (st.todayPlan && st.todayPlan.date === todayStr && st.todayPlan.mode === 'full' && !st.todayPlan.completed) {
       // Update only not-yet-completed future segments cleanly without resetting completed segments
       const fresh = buildPlanForDate(todayStr, 'full', st);
+      st.todayPlan.bonusScale = fresh.bonusScale;
+      st.todayPlan.bonusScaleReason = fresh.bonusScaleReason;
       const byId = {};
       fresh.segments.forEach(function (s) { byId[s.id] = s; });
       st.todayPlan.segments.forEach(function (seg) {
@@ -680,16 +843,21 @@
         weekday: wd,
         mode: 'min10',
         upgradedFromMin10: false,
+        downgradedFromFull: false,
+        bonusScale: 0.4,
+        bonusScaleReason: '',
         segments: [{
           id: 'min10',
           label: '10 分钟无痛起步',
-          subtitle: due.total > 0 ? ('优先复盘到期错题/错词 + 听读热身（共 4 题，完成即不断签）') : '听力填空 + 阅读 T/F/NG 轻量启动（共 4 题，完成即不断签）',
+          subtitle: due.total > 0 ? ('优先复盘到期错题/错词 + 听读热身（共 4 题，有效专注满 8 分钟即不断签）') : '听力填空 + 阅读 T/F/NG 轻量启动（共 4 题，有效专注满 8 分钟即不断签）',
           targetMinutes: 10,
           targetCount: 4,
           doneCount: 0,
           completed: false,
           focus: 'mixed',
           outputKind: 'writing',
+          writingDone: false,
+          speakingDone: false,
           promptId: '',
           draftText: '',
           checkedRubric: [],
@@ -699,6 +867,10 @@
         activeSegmentIndex: 0,
         started: false,
         completed: false,
+        fastRushPending: false,
+        fastRushHeldXp: 0,
+        fastRushHeldApplied: false,
+        mockCheckinClaimed: false,
         bonusClaimedRatio: 0,
         totalFocusSec: 0,
         answeredCount: 0,
@@ -707,10 +879,14 @@
         pomoFocusSec: 0,
         pomoCyclesDone: 0,
         pomoState: 'focus',
+        restStartedAt: 0,
         restEndAt: 0,
+        activeQuestionSnapshot: null,
         updatedAt: new Date().toISOString()
       };
     }
+
+    const bonusPolicy = getPlanBonusPolicy(dayCfg);
 
     const segments = [];
     const adaptive = (global.SpireEngine && global.SpireEngine.computeAdaptiveMix)
@@ -833,10 +1009,17 @@
       weekday: wd,
       mode: 'full',
       upgradedFromMin10: false,
+      downgradedFromFull: false,
+      bonusScale: bonusPolicy.bonusRatio,
+      bonusScaleReason: bonusPolicy.reason,
       segments: segments,
       activeSegmentIndex: 0,
       started: false,
       completed: false,
+      fastRushPending: false,
+      fastRushHeldXp: 0,
+      fastRushHeldApplied: false,
+      mockCheckinClaimed: false,
       bonusClaimedRatio: 0,
       totalFocusSec: 0,
       answeredCount: 0,
@@ -845,7 +1028,9 @@
       pomoFocusSec: 0,
       pomoCyclesDone: 0,
       pomoState: 'focus',
+      restStartedAt: 0,
       restEndAt: 0,
+      activeQuestionSnapshot: null,
       updatedAt: new Date().toISOString()
     };
   }
@@ -904,6 +1089,79 @@
     return full;
   }
 
+  function downgradeFullToMin10(todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    evaluateStreak(todayStr);
+    const st = loadState();
+    const cur = st.todayPlan;
+    if (!cur || cur.date !== todayStr) return { ok: false, error: '无进行中的今日计划' };
+    if (cur.completed) return { ok: false, error: '今日计划已打卡完成，无需降级' };
+    if (cur.mode === 'min10') return { ok: true, plan: cur, bonusXp: 0, planCompleted: false };
+    if (cur.segments.some(function (s) { return s.id === 'mock'; })) {
+      return { ok: false, error: '模考日不支持降级为 10 分钟模式，可选择半程速测模考' };
+    }
+
+    const totalTargetBefore = Math.max(1, cur.segments.reduce(function (sum, s) { return sum + (s.targetCount || 1); }, 0));
+    const totalDoneBefore = cur.segments.reduce(function (sum, s) { return sum + (s.doneCount || 0); }, 0);
+    const minPlan = buildPlanForDate(todayStr, 'min10', st);
+    minPlan.started = true;
+    minPlan.downgradedFromFull = true;
+    minPlan.totalFocusSec = cur.totalFocusSec || 0;
+    minPlan.answeredCount = cur.answeredCount || 0;
+    minPlan.correctCount = cur.correctCount || 0;
+    minPlan.xpEarnedToday = cur.xpEarnedToday || 0;
+    minPlan.pomoFocusSec = cur.pomoFocusSec || 0;
+    minPlan.pomoCyclesDone = cur.pomoCyclesDone || 0;
+    minPlan.pomoState = cur.pomoState;
+    minPlan.restStartedAt = cur.restStartedAt || 0;
+    minPlan.restEndAt = cur.restEndAt || 0;
+    minPlan.bonusClaimedRatio = cur.bonusClaimedRatio || 0;
+    minPlan.activeQuestionSnapshot = cur.activeQuestionSnapshot || null;
+
+    if (cur.answeredCount > 0) {
+      const doneRatio = totalDoneBefore / totalTargetBefore;
+      // Preserve completed proportion as bonus scale (at least 0.40 for min10, up to 0.85 if substantial full work was done)
+      minPlan.bonusScale = Number(Math.max(0.4, Math.min(0.85, doneRatio)).toFixed(2));
+      minPlan.segments[0].doneCount = Math.min(minPlan.segments[0].targetCount, cur.answeredCount);
+      if (minPlan.segments[0].doneCount >= minPlan.segments[0].targetCount) {
+        minPlan.segments[0].completed = true;
+      }
+    } else {
+      minPlan.bonusScale = 0.4;
+    }
+
+    st.todayPlan = minPlan;
+    const fin = finalizeCheckinIfComplete(st, todayStr);
+    minPlan.updatedAt = new Date().toISOString();
+    const saveRes = saveState(st);
+    return {
+      ok: saveRes.ok,
+      plan: minPlan,
+      bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
+      planCompleted: Boolean(fin.newlyCompleted),
+      fastRushPending: Boolean(fin.fastRushPending),
+      report: fin.report || null
+    };
+  }
+
+  function saveActiveQuestionSnapshot(snap, todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const st = loadState();
+    if (!st.todayPlan || st.todayPlan.date !== todayStr) return { ok: false };
+    st.todayPlan.activeQuestionSnapshot = sanitizeActiveQuestionSnapshot(snap);
+    st.todayPlan.updatedAt = new Date().toISOString();
+    return saveState(st);
+  }
+
+  function clearActiveQuestionSnapshot(todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const st = loadState();
+    if (!st.todayPlan || st.todayPlan.date !== todayStr) return { ok: false };
+    st.todayPlan.activeQuestionSnapshot = null;
+    return saveState(st);
+  }
+
   function markTodayPlanStarted(modeOverride, todayOverride) {
     const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
     const plan = getOrCreateTodayPlan(modeOverride, todayStr);
@@ -922,25 +1180,48 @@
     const itemKey = String(info.itemKey || '').trim();
     const st = loadState();
     const earnedToday = (st.dailyEarnedItems && st.dailyEarnedItems[todayStr]) || {};
+    const wrongToday = (st.dailyWrongItems && st.dailyWrongItems[todayStr]) || {};
 
     if (info.alreadyMastered) {
-      return { factor: 0, countsForDaily: false, duplicateToday: false, reason: '已掌握词重复练习不重复发修为' };
+      return { factor: 0, countsForDaily: false, duplicateToday: false, reason: '已掌握项重复练习不重复发修为' };
     }
     if (info.usedAiReroll) {
       return { factor: 0, countsForDaily: false, duplicateToday: false, reason: 'AI 换题重刷不计修为与任务进度' };
     }
+
+    // Wrong answers NEVER consume the same-day reward slot; record into dailyWrongItems so retrying right later still counts (at 0.5x XP)
+    if (info.correct === false) {
+      const alreadyEarnedRight = Boolean(itemKey && earnedToday[itemKey]);
+      if (info.commit && itemKey && !alreadyEarnedRight) {
+        if (!st.dailyWrongItems) st.dailyWrongItems = {};
+        if (!st.dailyWrongItems[todayStr]) st.dailyWrongItems[todayStr] = {};
+        st.dailyWrongItems[todayStr][itemKey] = 1;
+        saveState(st);
+      }
+      return {
+        factor: 0,
+        countsForDaily: !alreadyEarnedRight,
+        duplicateToday: alreadyEarnedRight,
+        reason: ''
+      };
+    }
+
     if (itemKey && earnedToday[itemKey]) {
       return { factor: 0, countsForDaily: false, duplicateToday: true, reason: '今日已获该题修为（同题同日不重复发奖）' };
     }
 
     let factor = 1.0;
     const assists = [];
+    if (itemKey && wrongToday[itemKey]) {
+      factor *= 0.5;
+      assists.push('错后重做');
+    }
     if (info.usedHint) { factor *= 0.5; assists.push('提示'); }
     if (info.revealedTranscript) { factor *= 0.5; assists.push('原文'); }
     if (info.usedSlow) { factor *= 0.5; assists.push('慢放'); }
     if (assists.length) factor = Math.max(0.25, factor);
 
-    // Record item as rewarded today if caller confirms this attempt is being committed
+    // Record item as rewarded today if caller confirms this correct attempt is being committed
     if (info.commit && itemKey) {
       if (!st.dailyEarnedItems[todayStr]) st.dailyEarnedItems[todayStr] = {};
       st.dailyEarnedItems[todayStr][itemKey] = 1;
@@ -966,10 +1247,17 @@
     }
 
     if (plan.pomoState === 'rest') {
+      // Cap restEndAt to at most POMO_REST_SEC ahead of nowMs to prevent clock-skew softlocks
+      if ((plan.restEndAt || 0) - nowMs > POMO_REST_SEC * 1000) {
+        plan.restEndAt = nowMs + POMO_REST_SEC * 1000;
+        plan.restStartedAt = nowMs;
+        saveState(st);
+      }
       const remMs = Math.max(0, (plan.restEndAt || 0) - nowMs);
       if (remMs <= 0) {
         plan.pomoState = 'focus';
         plan.pomoFocusSec = 0;
+        plan.restStartedAt = 0;
         plan.restEndAt = 0;
         plan.updatedAt = new Date().toISOString();
         saveState(st);
@@ -986,10 +1274,28 @@
       if (curSeg) curSeg.elapsedSec = (curSeg.elapsedSec || 0) + add;
     }
 
+    // If user previously finished questions too fast (fastRushPending), check if duration gate is now met!
+    if (plan.fastRushPending && add > 0) {
+      const fin = finalizeCheckinIfComplete(st, todayStr);
+      if (fin.newlyCompleted) {
+        plan.updatedAt = new Date().toISOString();
+        const sr = saveState(st);
+        return {
+          state: 'checkin_unlocked',
+          checkinUnlocked: sr.ok,
+          bonusXp: sr.ok ? (fin.bonusXp || 0) : 0,
+          restoredHeldXp: sr.ok ? (fin.restoredHeldXp || 0) : 0,
+          report: fin.report || null,
+          plan: plan
+        };
+      }
+    }
+
     if (plan.pomoFocusSec >= POMO_FOCUS_SEC) {
       plan.pomoState = 'rest';
       plan.pomoFocusSec = POMO_FOCUS_SEC;
       plan.pomoCyclesDone = (plan.pomoCyclesDone || 0) + 1;
+      plan.restStartedAt = nowMs;
       plan.restEndAt = nowMs + POMO_REST_SEC * 1000;
       plan.updatedAt = new Date().toISOString();
       saveState(st);
@@ -1008,25 +1314,82 @@
   }
 
   /* ==================== Recording Daily Progress & Check-In ==================== */
+  function adjustEngineCultivationXp(delta) {
+    const d = Math.round(Number(delta) || 0);
+    if (!d || !global.SpireEngine || !global.SpireEngine.loadMeta) return;
+    try {
+      const meta = global.SpireEngine.loadMeta();
+      meta.cultivationXp = Math.max(0, (meta.cultivationXp || 0) + d);
+      global.SpireEngine.saveMeta(meta);
+    } catch (e) {}
+  }
+
+  function getMinFocusThresholdSec(plan) {
+    if (!plan) return MIN_FULL_FOCUS_SEC;
+    if (plan.segments && plan.segments.some(function (s) { return s.id === 'mock'; })) return 0;
+    return plan.mode === 'min10' ? MIN_MIN10_FOCUS_SEC : MIN_FULL_FOCUS_SEC;
+  }
+
   function finalizeCheckinIfComplete(st, todayStr) {
     const plan = st.todayPlan;
     if (!plan || !plan.segments.every(function (s) { return s.completed; })) {
-      return { newlyCompleted: false, bonusXp: 0, checkedIn: false };
+      return { newlyCompleted: false, bonusXp: 0, restoredHeldXp: 0, checkedIn: false };
     }
 
+    // Enforce minimum effective focus duration (Full >= 35 min, min10 >= 8 min); fast-rushing retains 50% question XP & skips check-in!
+    const minReqSec = getMinFocusThresholdSec(plan);
+    if (minReqSec > 0 && (plan.totalFocusSec || 0) < minReqSec) {
+      plan.completed = false;
+      plan.fastRushPending = true;
+      let heldNow = 0;
+      if (!plan.fastRushHeldApplied && (plan.xpEarnedToday || 0) > 0) {
+        heldNow = Math.floor(plan.xpEarnedToday * 0.5);
+        plan.fastRushHeldXp = heldNow;
+        plan.fastRushHeldApplied = true;
+        plan.xpEarnedToday = Math.max(0, plan.xpEarnedToday - heldNow);
+        if (heldNow > 0) adjustEngineCultivationXp(-heldNow);
+      }
+      return {
+        newlyCompleted: false,
+        fastRushPending: true,
+        requiredSec: minReqSec,
+        remainingSec: Math.max(0, minReqSec - (plan.totalFocusSec || 0)),
+        heldXp: heldNow,
+        bonusXp: 0,
+        restoredHeldXp: 0,
+        checkedIn: false
+      };
+    }
+
+    let restoredHeldXp = 0;
+    if (plan.fastRushPending && (plan.fastRushHeldXp || 0) > 0) {
+      restoredHeldXp = plan.fastRushHeldXp;
+      plan.xpEarnedToday = (plan.xpEarnedToday || 0) + restoredHeldXp;
+      plan.fastRushHeldXp = 0;
+    }
+    plan.fastRushPending = false;
     plan.completed = true;
+    plan.activeQuestionSnapshot = null;
+
     const sk = st.streak;
     const alreadyCheckedToday = Boolean(sk.history[todayStr] && sk.history[todayStr].checkedIn);
     if (!alreadyCheckedToday) {
       const gap = sk.lastCheckinDate ? diffDays(sk.lastCheckinDate, todayStr) : 999;
-      sk.currentDays = (gap === 1) ? (sk.currentDays + 1) : 1;
+      if (gap < 0) {
+        // Clock moved backwards: preserve existing streak instead of resetting to 1
+        sk.currentDays = Math.max(1, sk.currentDays || 1);
+      } else {
+        sk.currentDays = (gap === 1) ? (sk.currentDays + 1) : 1;
+        sk.lastCheckinDate = todayStr;
+      }
       if (sk.currentDays > sk.bestDays) sk.bestDays = sk.currentDays;
-      sk.lastCheckinDate = todayStr;
     }
 
-    // Proportional completion bonus: min10 = 40% (24 XP), full = 100% (60 XP), idempotent via bonusClaimedRatio
+    // Proportional completion bonus: min10 = 40% (24 XP), full = 100% * bonusScale (60 XP default), idempotent via bonusClaimedRatio
     const FULL_COMPLETION_XP = 60;
-    const targetRatio = plan.mode === 'min10' ? 0.4 : 1.0;
+    const targetRatio = plan.mode === 'min10'
+      ? Math.max(0.4, Math.min(0.85, Number(plan.bonusScale) || 0.4))
+      : Math.max(0.15, Math.min(1.0, Number(plan.bonusScale) || 1.0));
     const deltaRatio = Math.max(0, targetRatio - (Number(plan.bonusClaimedRatio) || 0));
     const bonusXp = Math.round(FULL_COMPLETION_XP * deltaRatio);
     if (deltaRatio > 0) {
@@ -1035,7 +1398,7 @@
     }
 
     const doneSegs = plan.segments.filter(function (s) { return s.completed; }).length;
-    sk.history[todayStr] = {
+    sk.history[todayStr] = Object.assign({}, sk.history[todayStr] || {}, {
       mode: plan.mode,
       completedSegments: doneSegs,
       totalSegments: plan.segments.length,
@@ -1045,16 +1408,17 @@
       xpEarned: plan.xpEarnedToday,
       checkedIn: true,
       shieldProtected: false
-    };
+    });
 
     const report = computeDailyReport(todayStr, st);
     st.dailyReports[todayStr] = report;
-    return { newlyCompleted: true, bonusXp: bonusXp, checkedIn: true, report: report };
+    return { newlyCompleted: true, bonusXp: bonusXp, restoredHeldXp: restoredHeldXp, checkedIn: true, report: report };
   }
 
   function recordDailyStepProgress(opts) {
     const info = opts || {};
     const todayStr = parseDateKey(info.date) ? info.date : formatDateKey(new Date());
+    evaluateStreak(todayStr);
     const st = loadState();
     const plan = st.todayPlan;
     if (!plan || plan.date !== todayStr || plan.completed) {
@@ -1065,6 +1429,7 @@
     if (!seg) return { ok: false, plan: plan };
 
     plan.started = true;
+    plan.activeQuestionSnapshot = null;
     let segmentJustCompleted = false;
     if (info.countsForDaily !== false) {
       plan.answeredCount = (plan.answeredCount || 0) + 1;
@@ -1085,8 +1450,11 @@
     return {
       ok: saveRes.ok,
       segmentJustCompleted: segmentJustCompleted,
-      planCompleted: Boolean(fin.newlyCompleted),
+      planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
+      fastRushPending: Boolean(fin.fastRushPending),
+      fastRushRemainingSec: fin.remainingSec || 0,
       bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
       report: fin.report || null,
       plan: plan
     };
@@ -1110,51 +1478,73 @@
 
   function completeOutputSegment(draftText, checkedRubric, todayOverride) {
     const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    evaluateStreak(todayStr);
     const st = loadState();
     const plan = st.todayPlan;
     if (!plan || plan.date !== todayStr) return { ok: false, error: '无进行中的今日计划' };
     const seg = plan.segments[plan.activeSegmentIndex];
     if (!seg || seg.id !== 'output') return { ok: false, error: '当前不在写/口输出段' };
+    if (seg.completed || (seg.outputKind === 'both' && seg.speakingDone)) {
+      return { ok: false, alreadyCompleted: true, error: '本段口语/输出今日已完成，不重复计分。' };
+    }
+
     const cleanDraft = String(draftText || '').trim();
-    const checks = Array.isArray(checkedRubric) ? checkedRubric.filter(function (x) { return Number.isInteger(x) && x >= 0 && x < 8; }) : [];
+    const nonSpaceChars = cleanDraft.replace(/\s+/g, '').length;
+    const checks = Array.isArray(checkedRubric) ? Array.from(new Set(checkedRubric.filter(function (x) { return Number.isInteger(x) && x >= 0 && x < 8; }))) : [];
     const wordCount = cleanDraft ? cleanDraft.split(/\s+/).filter(Boolean).length : 0;
 
-    // Require genuine output work (no 1-click empty completion!)
-    if (seg.outputKind === 'writing' && wordCount < 60) {
-      return { ok: false, error: '写作练笔至少完成 60 词提纲/主体段（当前 ' + wordCount + ' 词）再提交打卡，确保真实动笔。' };
+    if (seg.outputKind === 'writing') {
+      return { ok: false, error: '写作段必须经过「限时初稿 → 四项批改 → 强制重写」闭环方可完成！' };
     }
-    if (seg.outputKind !== 'writing' && cleanDraft.length < 20 && checks.length < 3) {
-      return { ok: false, error: '请先写下口语关键词提纲（≥20字）并勾选至少 3 项自检清单后再完成本段。' };
+
+    // Speaking (and the speaking half of 'both'): require >= 80 chars outline + ALL rubric checklist items checked!
+    const speakPrompt = getOutputPrompt('speaking', seg.outputKind === 'speaking' ? seg.promptId : '', todayStr);
+    const requiredChecks = (speakPrompt && Array.isArray(speakPrompt.checklist) && speakPrompt.checklist.length) ? speakPrompt.checklist.length : 4;
+    if (nonSpaceChars < 80) {
+      return { ok: false, error: '口语提纲与复盘要点至少写满 80 字（当前 ' + nonSpaceChars + ' 字），避免空点打卡。' };
     }
-    if (checks.length < 2) {
-      return { ok: false, error: '请对照下方 6.5 分自检清单至少勾选 2 项已完成检查。' };
+    if (checks.length < requiredChecks) {
+      return { ok: false, error: '请完成并勾选全部 ' + requiredChecks + ' 项口语 6.5 分自检清单（当前已勾选 ' + checks.length + '/' + requiredChecks + ' 项）。' };
     }
 
     seg.draftText = cleanDraft.slice(0, 8000);
     seg.checkedRubric = checks;
-    seg.doneCount = seg.targetCount;
-    seg.completed = true;
+    seg.speakingDone = true;
 
-    const outputXp = seg.outputKind === 'writing'
-      ? (wordCount >= 220 ? 30 : 20)
-      : 22;
-    const rewardCheck = evaluateReward({ itemKey: 'output:' + seg.promptId + ':' + todayStr, date: todayStr, commit: true });
-    const grantedOutputXp = Math.round(outputXp * rewardCheck.factor);
+    // Single-state anti-farm reward evaluation (NO stale-state overwrite!)
+    const rewardKey = 'output_speaking:' + (speakPrompt ? speakPrompt.id : seg.id) + ':' + todayStr;
+    const rewardCheck = evaluateReward({ itemKey: rewardKey, date: todayStr, commit: false });
+    const grantedOutputXp = Math.round(22 * rewardCheck.factor);
+    if (!st.dailyEarnedItems[todayStr]) st.dailyEarnedItems[todayStr] = {};
+    st.dailyEarnedItems[todayStr][rewardKey] = 1;
+
     plan.xpEarnedToday = (plan.xpEarnedToday || 0) + grantedOutputXp;
     plan.answeredCount = (plan.answeredCount || 0) + 1;
     plan.correctCount = (plan.correctCount || 0) + 1;
 
-    const nextIdx = plan.segments.findIndex(function (s) { return !s.completed; });
-    if (nextIdx >= 0) plan.activeSegmentIndex = nextIdx;
+    // For 'both', require BOTH writingDone AND speakingDone before marking the whole output segment complete!
+    const segFinished = seg.outputKind === 'both' ? Boolean(seg.writingDone && seg.speakingDone) : true;
+    if (segFinished) {
+      seg.doneCount = seg.targetCount;
+      seg.completed = true;
+      const nextIdx = plan.segments.findIndex(function (s) { return !s.completed; });
+      if (nextIdx >= 0) plan.activeSegmentIndex = nextIdx;
+    }
 
-    const fin = finalizeCheckinIfComplete(st, todayStr);
+    const fin = segFinished ? finalizeCheckinIfComplete(st, todayStr) : { newlyCompleted: false, bonusXp: 0, restoredHeldXp: 0, report: null };
     plan.updatedAt = new Date().toISOString();
     const saveRes = saveState(st);
     return {
       ok: saveRes.ok,
+      error: saveRes.ok ? '' : '本地存储写入失败，请先清理浏览器空间后重试。',
+      speakingDone: true,
+      needsWriting: seg.outputKind === 'both' && !seg.writingDone,
       outputXp: saveRes.ok ? grantedOutputXp : 0,
       bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
-      planCompleted: Boolean(fin.newlyCompleted),
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
+      planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
+      fastRushPending: Boolean(fin.fastRushPending),
+      fastRushRemainingSec: fin.remainingSec || 0,
       report: fin.report || null,
       plan: plan
     };
@@ -1243,7 +1633,9 @@
         if (/^\d\.\d$/.test(s.readingBand)) { readingBand = s.readingBand; rNum = Number(s.readingBand); }
         const meta = global.SpireEngine.loadMeta();
         (meta.attemptLog || []).forEach(function (r) {
-          if (String(r.ts || '').slice(0, 10) !== todayStr) return;
+          // Always compare using local calendar date (never UTC slice which drifts across midnight in UTC+8!)
+          const logLocalDay = r.ts ? formatDateKey(new Date(r.ts)) : '';
+          if (logLocalDay !== todayStr) return;
           todayLogCount++;
           if (r.correct) todayLogCorrect++;
           if (r.errorTag) {
@@ -1258,24 +1650,31 @@
     const answered = Math.max(plan ? (plan.answeredCount || 0) : 0, todayLogCount);
     const correct = Math.max(plan ? (plan.correctCount || 0) : 0, todayLogCorrect);
     const accuracyPct = answered > 0 ? Math.round((correct / answered) * 100) : 0;
-    const focusMin = Math.max(1, Math.round(((plan ? plan.totalFocusSec : 0) || 0) / 60));
+    const focusMin = Math.floor(((plan ? plan.totalFocusSec : 0) || 0) / 60);
 
     const topErrors = Object.keys(tagCounts).map(function (k) {
       return { label: k, count: tagCounts[k] };
     }).sort(function (a, b) { return b.count - a.count; }).slice(0, 3);
 
-    // Concrete gap to 6.5 overall & >= 6.0 all subskills
+    // Concrete gap to 6.5 overall & >= 6.0 all subskills (do NOT confuse offline writing estimate with official profile!)
     let wNum = st.profile.currentBand.writing;
+    let writingOfflineEstimate = null;
     try {
       if (global.SpireWriting && global.SpireWriting.getSummary) {
         const ws = global.SpireWriting.getSummary();
-        if (ws && typeof ws.latestBand === 'number') wNum = ws.latestBand;
+        if (ws && ws.latestSource === 'ai' && typeof ws.latestBand === 'number') {
+          wNum = ws.latestBand;
+        } else if (ws && ws.latestSource === 'local_fallback' && typeof ws.latestBand === 'number') {
+          writingOfflineEstimate = ws.latestBand;
+        }
       }
     } catch (e) {}
     const gaps = [];
     if (lNum < 6.0) gaps.push('听力还差约 +' + (6.0 - lNum).toFixed(1) + ' 分达 6.0 小分线');
     if (rNum < 6.0) gaps.push('阅读还差约 +' + (6.0 - rNum).toFixed(1) + ' 分达 6.0 小分线');
-    if (wNum < 6.0) gaps.push('写作当前 ' + wNum.toFixed(1) + ' → 需坚持“限时+强制重写”冲 6.0');
+    if (wNum < 6.0) {
+      gaps.push('写作基线 ' + wNum.toFixed(1) + (writingOfflineEstimate != null ? ('（最近离线估算 ' + writingOfflineEstimate.toFixed(1) + '，封顶 6.0）') : '') + ' → 需坚持“限时+强制重写”冲 6.0');
+    }
     const avgEst = (lNum + rNum + wNum + st.profile.currentBand.speaking) / 4;
     if (avgEst < 6.5) gaps.push('总分距离 6.5 约差 ' + (6.5 - avgEst).toFixed(1) + ' 分');
 
@@ -1284,6 +1683,7 @@
       weekdayLabel: WEEKDAY_LABELS[getWeekdayKey(todayStr)],
       mode: plan ? plan.mode : 'full',
       completed: Boolean(plan && plan.completed),
+      fastRushPending: Boolean(plan && plan.fastRushPending),
       completedSegments: plan ? plan.segments.filter(function (s) { return s.completed; }).length : 0,
       totalSegments: plan ? plan.segments.length : 4,
       focusMin: focusMin,
@@ -1295,25 +1695,29 @@
       topErrors: topErrors,
       streakDays: streak.currentDays,
       weekDone: streak.weekDone,
+      weekDaysElapsed: streak.weekDaysElapsed,
       weekRatePct: streak.weekRatePct,
       listeningBand: listeningBand,
       readingBand: readingBand,
+      writingOfflineEstimate: writingOfflineEstimate,
       goalGapText: gaps.length ? gaps.join('；') : '四项已逼近目标线，继续稳住考场配速！'
     };
   }
 
   function formatDailyReportText(rep) {
     const r = rep || computeDailyReport();
-    const modeLabel = r.mode === 'min10' ? '10 分钟起步打卡' : '今日完整修行打卡';
+    const statusLabel = !r.completed
+      ? (r.fastRushPending ? '今日题量已完但有效专注时长未达标（尚未打卡）' : '今日修行进行中（尚未打卡）')
+      : (r.mode === 'min10' ? '10 分钟起步打卡 ✓' : '今日完整修行打卡 ✓');
     const errText = r.topErrors && r.topErrors.length
       ? r.topErrors.map(function (e) { return e.label + '(' + e.count + '次)'; }).join('、')
       : '暂无标注错因';
     return [
       '【词境飞升 · 雅思自律战报】' + r.date + '（' + r.weekdayLabel + '）',
-      '打卡类型：' + modeLabel + '（完成 ' + r.completedSegments + '/' + r.totalSegments + ' 段）',
+      '打卡状态：' + statusLabel + '（进度 ' + r.completedSegments + '/' + r.totalSegments + ' 段）',
       '专注时长：' + r.focusMin + ' 分钟 · 有效作答：' + r.answered + ' 题（正确率 ' + r.accuracyPct + '%）',
       '错因聚焦：' + errText,
-      '连续打卡：第 ' + r.streakDays + ' 天（本周已完成 ' + r.weekDone + '/7 天）',
+      '连续打卡：第 ' + r.streakDays + ' 天（本周已过 ' + (r.weekDaysElapsed || 7) + ' 天完成 ' + r.weekDone + ' 天，完成率 ' + r.weekRatePct + '%）',
       '距 6.5 目标：' + r.goalGapText,
       '（本地自律打卡记录，请监督人查收！）'
     ].join('\n');
@@ -1328,33 +1732,126 @@
   function completeWritingWithRewrite(info) {
     const o = info || {};
     const todayStr = parseDateKey(o.date) ? o.date : formatDateKey(new Date());
+    evaluateStreak(todayStr);
     const st = loadState();
     const plan = st.todayPlan;
-    if (Number(o.v2Band) >= 4.0 && Number(o.v2Band) <= 9.0) {
-      st.profile.currentBand.writing = Number(Number(o.v2Band).toFixed(1));
+
+    // Only AI-graded essays update formal profile writing Band (offline heuristic is capped <=6.0 & never overwrites formal profile!)
+    if (o.source === 'ai' && Number(o.v2Band) >= 4.0 && Number(o.v2Band) <= 9.0) {
+      st.profile.currentBand.writing = clampBandScore(o.v2Band, st.profile.currentBand.writing);
+    }
+
+    if (o.rewriteCompleted === false) {
+      saveState(st);
+      return { ok: false, error: '必须完成强制重写后才算完成今日写作任务', bonusXp: 0, planCompleted: false };
     }
     if (!plan || plan.date !== todayStr) {
       saveState(st);
       return { ok: true, bonusXp: 0, planCompleted: false };
     }
-    const seg = plan.segments.find(function (s) { return s.id === 'output'; }) || plan.segments[plan.activeSegmentIndex];
-    if (seg) {
-      seg.doneCount = seg.targetCount;
-      seg.completed = true;
+
+    const outIdx = plan.segments.findIndex(function (s) { return s.id === 'output'; });
+    if (outIdx < 0) {
+      saveState(st);
+      return { ok: false, error: '今日计划不含写作输出段', bonusXp: 0, planCompleted: false };
     }
+    const seg = plan.segments[outIdx];
+    if (seg.outputKind === 'speaking') {
+      saveState(st);
+      return { ok: false, error: '今日输出段安排为口语练习，与写作不匹配', bonusXp: 0, planCompleted: false };
+    }
+    // Block skipping earlier unfinished segments!
+    if (plan.activeSegmentIndex !== outIdx && plan.segments.slice(0, outIdx).some(function (s) { return !s.completed; })) {
+      saveState(st);
+      return { ok: false, error: '请先按顺序完成前面的修行段落，再提交今日写作打卡', bonusXp: 0, planCompleted: false };
+    }
+    // Prompt ownership check
+    if (seg.promptId && o.promptId && seg.promptId !== o.promptId) {
+      saveState(st);
+      return { ok: false, error: '当前作文题目与今日任务流指定写作题不一致，请在任务流内完成指定题目的重修', bonusXp: 0, planCompleted: false };
+    }
+    // Idempotency guard: never double-count writing completion
+    if (seg.completed || seg.writingDone) {
+      return { ok: false, alreadyCompleted: true, error: '今日写作重修已完成，不重复计分', bonusXp: 0, planCompleted: false };
+    }
+
+    seg.writingDone = true;
     plan.started = true;
     plan.answeredCount = (plan.answeredCount || 0) + 1;
     plan.correctCount = (plan.correctCount || 0) + 1;
     if (Number(o.earnedXp) > 0) plan.xpEarnedToday = (plan.xpEarnedToday || 0) + Math.round(Number(o.earnedXp));
+
+    // For outputKind === 'both', require BOTH writingDone and speakingDone before completing segment
+    const segFinished = seg.outputKind === 'both' ? Boolean(seg.writingDone && seg.speakingDone) : true;
+    if (segFinished) {
+      seg.doneCount = seg.targetCount;
+      seg.completed = true;
+      const nextIdx = plan.segments.findIndex(function (s) { return !s.completed; });
+      if (nextIdx >= 0) plan.activeSegmentIndex = nextIdx;
+    }
+
+    const fin = segFinished ? finalizeCheckinIfComplete(st, todayStr) : { newlyCompleted: false, bonusXp: 0, restoredHeldXp: 0, report: null };
+    plan.updatedAt = new Date().toISOString();
+    const saveRes = saveState(st);
+    return {
+      ok: saveRes.ok,
+      writingDone: true,
+      needsSpeaking: seg.outputKind === 'both' && !seg.speakingDone,
+      bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
+      planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
+      fastRushPending: Boolean(fin.fastRushPending),
+      fastRushRemainingSec: fin.remainingSec || 0,
+      report: fin.report || null,
+      plan: plan
+    };
+  }
+
+  function completeReadingPassageProgress(opts) {
+    const info = opts || {};
+    const todayStr = parseDateKey(info.date) ? info.date : formatDateKey(new Date());
+    const total = Math.max(1, Math.round(Number(info.total) || 1));
+    const answered = Math.max(0, Math.round(Number(info.answered) || 0));
+    const answerRate = answered / total;
+    if (answerRate < 0.8) {
+      return { ok: false, belowThreshold: true, answerRate: answerRate, error: '整篇阅读作答率不足 80%，未回写今日阅读段进度' };
+    }
+    evaluateStreak(todayStr);
+    getOrCreateTodayPlan('full', todayStr);
+    const st = loadState();
+    const plan = st.todayPlan;
+    if (!plan || plan.date !== todayStr || plan.completed) {
+      return { ok: false, error: '今日无待完成的阅读任务段' };
+    }
+    const readIdx = plan.segments.findIndex(function (s) { return s.id === 'reading'; });
+    if (readIdx < 0) return { ok: false, error: '今日计划不含阅读段' };
+    const seg = plan.segments[readIdx];
+    if (seg.completed) {
+      return { ok: false, alreadyCompleted: true, bonusXp: 0, planCompleted: false };
+    }
+
+    seg.doneCount = seg.targetCount;
+    seg.completed = true;
+    seg.elapsedSec = (seg.elapsedSec || 0) + Math.max(0, Math.round(Number(info.focusSec) || 0));
+    plan.started = true;
+    plan.answeredCount = (plan.answeredCount || 0) + answered;
+    plan.correctCount = (plan.correctCount || 0) + Math.max(0, Math.round(Number(info.correct) || 0));
+    plan.totalFocusSec = (plan.totalFocusSec || 0) + Math.max(0, Math.round(Number(info.focusSec) || 0));
+    if (Number(info.earnedXp) > 0) plan.xpEarnedToday = (plan.xpEarnedToday || 0) + Math.round(Number(info.earnedXp));
+
     const nextIdx = plan.segments.findIndex(function (s) { return !s.completed; });
     if (nextIdx >= 0) plan.activeSegmentIndex = nextIdx;
+
     const fin = finalizeCheckinIfComplete(st, todayStr);
     plan.updatedAt = new Date().toISOString();
     const saveRes = saveState(st);
     return {
       ok: saveRes.ok,
+      readingCompleted: saveRes.ok,
       bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
-      planCompleted: Boolean(fin.newlyCompleted),
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
+      planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
+      fastRushPending: Boolean(fin.fastRushPending),
       report: fin.report || null,
       plan: plan
     };
@@ -1363,25 +1860,54 @@
   function completeMockCheckin(opts) {
     const info = opts || {};
     const todayStr = parseDateKey(info.date) ? info.date : formatDateKey(new Date());
+    const total = Math.max(1, Math.round(Number(info.total != null ? info.total : info.answered) || 1));
+    const answered = Math.max(0, Math.round(Number(info.answered) || 0));
+    const answerRate = answered / total;
+    if (answerRate < 0.8) {
+      return { ok: false, belowThreshold: true, answerRate: answerRate, bonusXp: 0, planCompleted: false, error: '模考作答率低于 80%，不计入打卡与修为奖励' };
+    }
+
+    evaluateStreak(todayStr);
     getOrCreateTodayPlan('full', todayStr);
     const st = loadState();
     const plan = st.todayPlan;
     if (!plan || plan.date !== todayStr) return { ok: false, bonusXp: 0 };
+
+    // Strict same-day idempotency guard: prevent duplicate mock check-in bonus on the same day
+    if (plan.mockCheckinClaimed || (st.streak.history[todayStr] && st.streak.history[todayStr].mockCheckinDone)) {
+      return { ok: false, alreadyClaimed: true, bonusXp: 0, planCompleted: false };
+    }
+
     plan.started = true;
-    plan.answeredCount = (plan.answeredCount || 0) + Math.max(0, Math.round(Number(info.answered) || 0));
+    plan.mockCheckinClaimed = true;
+    plan.answeredCount = (plan.answeredCount || 0) + answered;
     plan.correctCount = (plan.correctCount || 0) + Math.max(0, Math.round(Number(info.correct) || 0));
     plan.totalFocusSec = (plan.totalFocusSec || 0) + Math.max(0, Math.round(Number(info.focusSec) || 0));
-    // Mark mock segment (or all segments if today is Mock Day) completed
+    const isMockDay = plan.segments.some(function (x) { return x.id === 'mock'; });
     plan.segments.forEach(function (s) {
-      if (s.id === 'mock' || plan.segments.some(function (x) { return x.id === 'mock'; })) {
+      if (s.id === 'mock' || isMockDay) {
         s.doneCount = s.targetCount;
         s.completed = true;
       }
     });
     const fin = finalizeCheckinIfComplete(st, todayStr);
+    if (!st.streak.history[todayStr]) {
+      st.streak.history[todayStr] = {
+        mode: plan.mode, completedSegments: 0, totalSegments: plan.segments.length,
+        focusSec: plan.totalFocusSec, answered: plan.answeredCount, correct: plan.correctCount,
+        xpEarned: plan.xpEarnedToday, checkedIn: false, shieldProtected: false, mockCheckinDone: true
+      };
+    } else {
+      st.streak.history[todayStr].mockCheckinDone = true;
+    }
     plan.updatedAt = new Date().toISOString();
     const saveRes = saveState(st);
-    return { ok: saveRes.ok, bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0, planCompleted: Boolean(fin.newlyCompleted), report: fin.report || null };
+    return {
+      ok: saveRes.ok,
+      bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
+      planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
+      report: fin.report || null
+    };
   }
 
   function getTodayEarnedKeys(todayOverride) {
@@ -1395,6 +1921,11 @@
     SCHEMA_VERSION: SCHEMA_VERSION,
     POMO_FOCUS_SEC: POMO_FOCUS_SEC,
     POMO_REST_SEC: POMO_REST_SEC,
+    MIN_FULL_FOCUS_SEC: MIN_FULL_FOCUS_SEC,
+    MIN_MIN10_FOCUS_SEC: MIN_MIN10_FOCUS_SEC,
+    DEFAULT_FULL_ITEMS: DEFAULT_FULL_ITEMS,
+    MIN_FULL_SEGMENTS: MIN_FULL_SEGMENTS,
+    MIN_FULL_ITEMS: MIN_FULL_ITEMS,
     WEEKDAY_ORDER: WEEKDAY_ORDER,
     WEEKDAY_LABELS: WEEKDAY_LABELS,
     LISTENING_FOCUS_OPTS: LISTENING_FOCUS_OPTS,
@@ -1406,6 +1937,7 @@
     setStorageErrorHandler: setStorageErrorHandler,
     formatDateKey: formatDateKey,
     getWeekdayKey: getWeekdayKey,
+    getPlanBonusPolicy: getPlanBonusPolicy,
     loadState: loadState,
     saveState: saveState,
     evaluateStreak: evaluateStreak,
@@ -1418,11 +1950,15 @@
     getDueReviewCounts: getDueReviewCounts,
     getOrCreateTodayPlan: getOrCreateTodayPlan,
     upgradeMin10ToFull: upgradeMin10ToFull,
+    downgradeFullToMin10: downgradeFullToMin10,
+    saveActiveQuestionSnapshot: saveActiveQuestionSnapshot,
+    clearActiveQuestionSnapshot: clearActiveQuestionSnapshot,
     markTodayPlanStarted: markTodayPlanStarted,
     getTodayEarnedKeys: getTodayEarnedKeys,
     evaluateReward: evaluateReward,
     tickFocusSeconds: tickFocusSeconds,
     recordDailyStepProgress: recordDailyStepProgress,
+    completeReadingPassageProgress: completeReadingPassageProgress,
     completeMockCheckin: completeMockCheckin,
     completeWritingWithRewrite: completeWritingWithRewrite,
     saveOutputDraft: saveOutputDraft,
