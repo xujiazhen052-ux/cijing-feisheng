@@ -34,12 +34,12 @@
   };
 
   /* ==================== Unified Back-Bar, Breadcrumbs & History Stack ==================== */
-  function isErrorTagGateBlocked(targetView) {
+  function hasActiveUntaggedFeedback() {
     const c = state.combat;
-    if (c && c.turnResolved && c.feedback && !c.feedback.ok && c.feedback.attemptId && !c.feedback.selectedErrorTag) {
-      showToast('请先为本题标注 1 个错因，再切换页面！');
-      return true;
-    }
+    return Boolean(c && c.turnResolved && c.feedback && !c.feedback.ok && c.feedback.attemptId && !c.feedback.selectedErrorTag);
+  }
+  function isErrorTagGateBlocked(targetView) {
+    if (hasActiveUntaggedFeedback()) { showToast('请先为本题标注 1 个错因，再切换页面！'); return true; }
     if (targetView !== 'title' && Engine.getPendingErrorTags && Engine.getPendingErrorTags().length > 0) {
       showToast('还有 ' + Engine.getPendingErrorTags().length + ' 道遗留错题未标错因，请先在首页补标！');
       return true;
@@ -140,14 +140,15 @@
     if (openDialog) { openDialog.close(); return true; }
     if (state.view === 'daily') { if (UI.requestExitFocus) UI.requestExitFocus(); return true; }
     if (state.view === 'title') return false;
+    const ctx = getBackBarContext();
+    const expectedParent = ctx ? ctx.parentKey : 'title';
+    // Check error-cause gate FIRST so 0-HP defeat/victory never leaves stale untagged combat feedback deadlocking navigation!
+    if (isErrorTagGateBlocked(expectedParent === 'title' ? 'title' : 'back')) return false;
+    Sound.SFX.click();
     if (state.view === 'combat' && state.run && !state.run.isQuickPractice) {
       if ((state.run.hp <= 0 || state.run.pendingDefeat) && UI.finishRun) { UI.finishRun(false); return true; }
       if (state.combat && state.combat.enemy && state.combat.enemy.hp <= 0 && UI.handleCombatVictory) { UI.handleCombatVictory(); return true; }
     }
-    const ctx = getBackBarContext();
-    const expectedParent = ctx ? ctx.parentKey : 'title';
-    if (isErrorTagGateBlocked(expectedParent === 'title' ? 'title' : 'back')) return false;
-    Sound.SFX.click();
     const prevStackKey = state.navStack.length >= 2 ? state.navStack[state.navStack.length - 2] : '';
 
     // Pop real browser history when previous stack frame matches logical parent (zero duplicate stack entries!)
@@ -228,7 +229,7 @@
   }
   function hydrateInitialRoute() {
     const hash = String((global.location && global.location.hash) || '').trim();
-    if (hash && hash !== '#home' && hash !== '#daily-report' && isErrorTagGateBlocked('route')) { renderTitle(true); return; }
+    if (hash && hash !== '#home' && isErrorTagGateBlocked('route')) { renderTitle(true); return; }
     if (hash === '#daily' && UI.openDailyFlow) { UI.openDailyFlow(null, true, false); return; }
     if (hash === '#daily-report' && UI.renderDailyReportView) { UI.renderDailyReportView(); return; }
     if (hash === '#mock' && UI.openMockExam) { UI.openMockExam(true); return; }
@@ -378,7 +379,7 @@
   }
 
   function openVocabTrainer(replaceHistory, initialSubTab) {
-    if (isErrorTagGateBlocked('vocab')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
+    if (isErrorTagGateBlocked('vocab')) { if (state.view !== 'title' && !hasActiveUntaggedFeedback()) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
@@ -407,7 +408,7 @@
   }
 
   function startClimbOrResume(forceNew, replaceHistory) {
-    if (isErrorTagGateBlocked('map')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
+    if (isErrorTagGateBlocked('map')) { if (state.view !== 'title' && !hasActiveUntaggedFeedback()) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (!forceNew && state.run && !state.run.isQuickPractice && (state.run.hp <= 0 || state.run.pendingDefeat)) { if (UI.finishRun) { UI.finishRun(false); return; } }
@@ -417,7 +418,7 @@
   }
 
   function startQuickPractice(mode, replaceHistory) {
-    if (isErrorTagGateBlocked('practice')) { if (state.view !== 'title' && !(state.combat && state.combat.turnResolved && state.combat.feedback && !state.combat.feedback.ok && !state.combat.feedback.selectedErrorTag)) renderTitle(true); return; }
+    if (isErrorTagGateBlocked('practice')) { if (state.view !== 'title' && !hasActiveUntaggedFeedback()) renderTitle(true); return; }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     const cleanMode = Engine.ROOM_META[mode] ? mode : 'listening_dictation';
     state.run = Engine.createQuickPracticeRun(cleanMode);
@@ -442,7 +443,7 @@
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
-    state.view = 'title'; updateTopHud();
+    state.view = 'title'; state.combat = null; updateTopHud();
     syncRoute({ key: 'title', view: 'title', hash: '#home' }, Boolean(replaceHistory));
 
     const meta = Engine.loadMeta(), savedRun = Engine.loadRun();
@@ -633,7 +634,7 @@
     isAiReady: isAiReady, updateApiStatusDot: updateApiStatusDot, updateRealmHud: updateRealmHud,
     awardCultivation: awardCultivation, updateTopHud: updateTopHud,
     syncRoute: syncRoute, pushModalHistory: pushModalHistory, handlePopState: handlePopState, updateBackBar: updateBackBar, goBack: goBack,
-    hydrateInitialRoute: hydrateInitialRoute, isErrorTagGateBlocked: isErrorTagGateBlocked,
+    hydrateInitialRoute: hydrateInitialRoute, hasActiveUntaggedFeedback: hasActiveUntaggedFeedback, isErrorTagGateBlocked: isErrorTagGateBlocked,
     stopRoundTimer: stopRoundTimer, startRoundTimer: startRoundTimer, getRoundElapsedMs: getRoundElapsedMs,
     renderTimerPillHtml: renderTimerPillHtml, buildEloMetricHtml: buildEloMetricHtml,
     stopWaveAnim: stopWaveAnim, startWaveAnim: startWaveAnim,

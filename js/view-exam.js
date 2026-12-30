@@ -27,6 +27,16 @@
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
 
+  function diffDateKeys(olderStr, newerStr) {
+    if (typeof olderStr !== 'string' || typeof newerStr !== 'string') return 0;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(olderStr) || !/^\d{4}-\d{2}-\d{2}$/.test(newerStr)) return 0;
+    const a = olderStr.split('-').map(Number);
+    const b = newerStr.split('-').map(Number);
+    const tA = new Date(a[0], a[1] - 1, a[2], 12, 0, 0, 0).getTime();
+    const tB = new Date(b[0], b[1] - 1, b[2], 12, 0, 0, 0).getTime();
+    return Math.round((tB - tA) / 86400000);
+  }
+
   function getRemainingSec(exam, nowMs) {
     if (!exam) return 0;
     const now = Number(nowMs) > 0 ? Number(nowMs) : Date.now();
@@ -584,7 +594,10 @@
   /* ==================== Launchers: Mock Exam & 20-Min Timed Reading ==================== */
   function openMockExam(replaceHistory, opts) {
     const o = opts || {};
-    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('mock')) { UI.renderTitle(true); return; }
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('mock')) {
+      if (state.view !== 'title' && !(UI.hasActiveUntaggedFeedback && UI.hasActiveUntaggedFeedback())) UI.renderTitle(true);
+      return;
+    }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -630,7 +643,10 @@
 
   function openTimedReading(replaceHistory, opts) {
     const o = opts || {};
-    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('timed_reading')) { UI.renderTitle(true); return; }
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('timed_reading')) {
+      if (state.view !== 'title' && !(UI.hasActiveUntaggedFeedback && UI.hasActiveUntaggedFeedback())) UI.renderTitle(true);
+      return;
+    }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -1151,6 +1167,8 @@
     let answeredCount = 0;
     // Always use actual submission local date (NEVER stale exam.date!) so cross-midnight submission never overwrites today's plan!
     const submitDate = todayLocalDate();
+    // Stale checkpoint reopened >= 2 days later records diagnostics ONLY (no check-in / no today bonus XP!)
+    const isStaleMultiDay = Boolean(exam.date && diffDateKeys(exam.date, submitDate) >= 2);
 
     exam.questions.forEach(function (strippedQ) {
       // Re-hydrate official answer key from authoritative SpireData at grading time (never trusted from localStorage!)
@@ -1214,8 +1232,14 @@
     let calRes = null;
     let checkinRes = null;
     let readingWritebackRes = null;
+    let lockedByLowSubmit = false;
     if (exam.kind === 'mock') {
       const mockAccOk = ((lCorrect + rCorrect) / totalQuestions) >= 0.25;
+      if (!meetsAnswerThreshold && !isStaleMultiDay) {
+        // Blank / low-answer mock submission locks today's mock re-entry just like abandon (prevents peeking at answers & restarting!)
+        recordMockAbandon(exam.examType, submitDate);
+        lockedByLowSubmit = true;
+      }
       if (meetsAnswerThreshold && mockAccOk) {
         calRes = Engine.recordMockCalibration({
           examType: exam.examType,
@@ -1224,22 +1248,25 @@
           readingCorrect: rCorrect, readingTotal: Math.max(1, rTotal),
           durationSec: exam.totalElapsedSec
         });
-        if (global.SpireDiscipline && global.SpireDiscipline.completeMockCheckin) {
-          checkinRes = global.SpireDiscipline.completeMockCheckin({
-            date: submitDate,
-            total: totalQuestions,
-            answered: answeredCount,
-            correct: lCorrect + rCorrect,
-            focusSec: exam.totalElapsedSec
-          });
-          if (checkinRes && checkinRes.ok && checkinRes.bonusXp > 0) UI.awardCultivation(checkinRes.bonusXp, false);
+        if (!isStaleMultiDay) {
+          if (global.SpireDiscipline && global.SpireDiscipline.completeMockCheckin) {
+            checkinRes = global.SpireDiscipline.completeMockCheckin({
+              date: submitDate,
+              total: totalQuestions,
+              answered: answeredCount,
+              correct: lCorrect + rCorrect,
+              focusSec: exam.totalElapsedSec
+            });
+            const mockGrant = checkinRes && checkinRes.ok ? ((checkinRes.bonusXp || 0) + (checkinRes.restoredHeldXp || 0)) : 0;
+            if (mockGrant > 0) UI.awardCultivation(mockGrant, false);
+          }
+          // Unified same-day idempotency key across half & full mock so user cannot stack both base XPs on the same day!
+          const baseRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
+            ? global.SpireDiscipline.evaluateReward({ itemKey: 'mock_base:' + submitDate, date: submitDate, commit: true })
+            : { factor: 1 };
+          const baseXp = Math.round((exam.examType === 'full' ? 50 : 30) * baseRf.factor);
+          if (baseXp > 0) UI.awardCultivation(baseXp, false);
         }
-        // Unified same-day idempotency key across half & full mock so user cannot stack both base XPs on the same day!
-        const baseRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
-          ? global.SpireDiscipline.evaluateReward({ itemKey: 'mock_base:' + submitDate, date: submitDate, commit: true })
-          : { factor: 1 };
-        const baseXp = Math.round((exam.examType === 'full' ? 50 : 30) * baseRf.factor);
-        if (baseXp > 0) UI.awardCultivation(baseXp, false);
       }
     } else {
       Engine.recordTimedReadingSession({
@@ -1250,8 +1277,8 @@
         weakestMode: weakestReadingMode,
         modeBreakdown: modeStats
       });
-      // Only consume today's timed_reading reward slot when BOTH >=80% answered AND >=40% accuracy!
-      const readingPassed = meetsAnswerThreshold && (rCorrect / Math.max(1, rTotal)) >= 0.4;
+      // Only consume today's timed_reading reward slot & write back when NOT stale AND >=80% answered AND >=40% accuracy!
+      const readingPassed = !isStaleMultiDay && meetsAnswerThreshold && (rCorrect / Math.max(1, rTotal)) >= 0.4;
       let trXp = 0;
       if (readingPassed) {
         const trRf = (global.SpireDiscipline && global.SpireDiscipline.evaluateReward)
@@ -1270,9 +1297,8 @@
           focusSec: exam.totalElapsedSec,
           earnedXp: trXp
         });
-        if (readingWritebackRes && readingWritebackRes.ok && readingWritebackRes.bonusXp > 0) {
-          UI.awardCultivation(readingWritebackRes.bonusXp, false);
-        }
+        const wbGrant = readingWritebackRes && readingWritebackRes.ok ? ((readingWritebackRes.bonusXp || 0) + (readingWritebackRes.restoredHeldXp || 0)) : 0;
+        if (wbGrant > 0) UI.awardCultivation(wbGrant, false);
       }
     }
 
@@ -1282,6 +1308,8 @@
       examType: exam.examType,
       fromDaily: Boolean(exam.fromDaily),
       autoByTimer: Boolean(autoByTimer),
+      staleCheckpoint: isStaleMultiDay,
+      lockedByLowSubmit: lockedByLowSubmit,
       answeredCount: answeredCount,
       totalQuestions: totalQuestions,
       answerRate: answerRate,
@@ -1345,17 +1373,21 @@
           '<div><div class="sum-stat-label">听读模考均分</div><div class="sum-stat-val">Band ' + ovRawBand.toFixed(1) + '</div></div>' +
           '<div><div class="sum-stat-label">有效作答率 / 耗时</div><div class="sum-stat-val">' + ansRatePct + '% · ' + formatMmSs(r.elapsedSec) + '</div></div>' +
         '</div>' +
-        (r.meetsAnswerThreshold && r.calibration
-          ? '<div class="daily-encourage-note">已用本次模考真实成绩自动校准七维 Elo → Band 映射（累计校准 ' + r.calibration.calibration.sampleCount + ' 次），可点下方进入诊断页查看校准后的 Elo 与预估 Band。</div>'
-          : '<div class="daily-encourage-note">' + (!r.meetsAnswerThreshold ? ('本场有效作答率 ' + ansRatePct + '%（低于 80% 打卡与校准门槛），未计入模考打卡与 Elo 校准；请先复盘错题，下次完整作答后再来校准真实水平！') : '本场模考有效正确率低于 25%，暂未计入打卡与校准，请先认真复盘错题再战！') + '</div>')
+        (r.staleCheckpoint
+          ? '<div class="daily-encourage-note">本卷为数日前未交卷的旧模考存档，成绩已记入诊断与校准记录，不计入今日打卡与修为奖金。</div>'
+          : (r.meetsAnswerThreshold && r.calibration
+              ? '<div class="daily-encourage-note">已用本次模考真实成绩自动校准七维 Elo → Band 映射（累计校准 ' + r.calibration.calibration.sampleCount + ' 次），可点下方进入诊断页查看校准后的 Elo 与预估 Band。</div>'
+              : '<div class="daily-encourage-note">' + (!r.meetsAnswerThreshold ? ('本场有效作答率 ' + ansRatePct + '%（低于 80% 打卡与校准门槛），未计入模考打卡与 Elo 校准；为防探卷重开，今日模考入口已锁定至明日零点，请先认真复盘错题！') : '本场模考有效正确率低于 25%，暂未计入打卡与校准，请先认真复盘错题再战！') + '</div>'))
       : '<div class="summary-stats">' +
           '<div><div class="sum-stat-label">整篇阅读正确率</div><div class="sum-stat-val">' + Math.round((r.rCorrect / Math.max(1, r.rTotal)) * 100) + '% (' + r.rCorrect + '/' + r.rTotal + ')</div></div>' +
           '<div><div class="sum-stat-label">总耗时 / 20:00 限时</div><div class="sum-stat-val">' + formatMmSs(r.elapsedSec) + ' / 20:00</div></div>' +
           '<div><div class="sum-stat-label">识别最弱题型</div><div class="sum-stat-val">' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].short) || '均衡') + '</div></div>' +
         '</div>' +
-        (r.readingWritebackRes && r.readingWritebackRes.readingCompleted
-          ? '<div class="daily-encourage-note">✓ 已自动同步完成「今日修行」阅读任务段，无需重复刷阅读题！明日任务流也将优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。</div>'
-          : '<div class="daily-encourage-note">' + (r.readingWritebackRes && r.readingWritebackRes.error ? Engine.escapeHtml(r.readingWritebackRes.error) : (r.meetsAnswerThreshold ? ((r.rCorrect / Math.max(1, r.rTotal)) < 0.4 ? '本场整篇阅读正确率低于 40%，暂未回写今日阅读段；成绩已记入诊断，先复盘错题再战！' : ('系统已记录各阅读题型正确率与耗时，明日任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。')) : ('本场有效作答率 ' + ansRatePct + '%（低于 80% 门槛），未回写今日阅读段进度。'))) + '</div>');
+        (r.staleCheckpoint
+          ? '<div class="daily-encourage-note">本卷为数日前未交卷的旧限时阅读存档，成绩与题型弱项已记入诊断，不计入今日打卡与修为奖金。</div>'
+          : (r.readingWritebackRes && r.readingWritebackRes.readingCompleted
+              ? '<div class="daily-encourage-note">✓ 已自动同步完成「今日修行」阅读任务段，无需重复刷阅读题！明日任务流也将优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。</div>'
+              : '<div class="daily-encourage-note">' + (r.readingWritebackRes && r.readingWritebackRes.error ? Engine.escapeHtml(r.readingWritebackRes.error) : (r.meetsAnswerThreshold ? ((r.rCorrect / Math.max(1, r.rTotal)) < 0.4 ? '本场整篇阅读正确率低于 40%，暂未回写今日阅读段；成绩已记入诊断，先复盘错题再战！' : ('系统已记录各阅读题型正确率与耗时，明日任务流将自动优先安排【' + Engine.escapeHtml((Engine.ROOM_META[r.weakestReadingMode] && Engine.ROOM_META[r.weakestReadingMode].label) || '薄弱阅读题型') + '】。')) : ('本场有效作答率 ' + ansRatePct + '%（低于 80% 门槛），未回写今日阅读段进度。'))) + '</div>'));
 
     const continueDailyBtnHtml = (!isMock && r.readingWritebackRes && r.readingWritebackRes.readingCompleted && UI.openDailyFlow)
       ? '<button type="button" class="primary-btn" id="examContinueDailyBtn"' + (untaggedCount > 0 ? ' disabled' : '') + '>继续今日下一段修行 →</button>'

@@ -41,7 +41,9 @@
     const d = Writing.getActiveDraft(activeMount.fromDaily);
     if (!d || getDraftSig(d) !== liveTimerDraftSig) return;
     if (liveElapsedSec > (d.elapsedSec || 0)) {
-      Writing.updateActiveDraft({ elapsedSec: liveElapsedSec }, activeMount.fromDaily);
+      const patch = { elapsedSec: liveElapsedSec };
+      if (d.phase === 'rewrite') patch.rewriteElapsedSec = Math.max(liveElapsedSec, d.rewriteElapsedSec || 0);
+      Writing.updateActiveDraft(patch, activeMount.fromDaily);
     }
     liveTimerFlushCounter = 0;
   }
@@ -148,7 +150,11 @@
       const ta2 = $('writingV2Textarea');
       const patch = { elapsedSec: limit, timeLocked: true };
       if (d.phase === 'draft' && ta1) { patch.v1Text = ta1.value; ta1.readOnly = true; }
-      if (d.phase === 'rewrite' && ta2) { patch.v2Text = ta2.value; ta2.readOnly = true; }
+      if (d.phase === 'rewrite') {
+        patch.rewriteElapsedSec = limit;
+        patch.rewriteTimeLocked = true;
+        if (ta2) { patch.v2Text = ta2.value; ta2.readOnly = true; }
+      }
       Writing.updateActiveDraft(patch, activeMount.fromDaily);
       liveTimerFlushCounter = 0;
       Sound.SFX.alert();
@@ -157,7 +163,9 @@
       return { ticked: true, locked: true, elapsedSec: limit, remainingSec: 0 };
     }
     if (liveTimerFlushCounter >= 5) {
-      Writing.updateActiveDraft({ elapsedSec: liveElapsedSec }, activeMount.fromDaily);
+      const flushPatch = { elapsedSec: liveElapsedSec };
+      if (d.phase === 'rewrite') flushPatch.rewriteElapsedSec = Math.max(liveElapsedSec, d.rewriteElapsedSec || 0);
+      Writing.updateActiveDraft(flushPatch, activeMount.fromDaily);
       liveTimerFlushCounter = 0;
     }
     return { ticked: true, locked: false, elapsedSec: liveElapsedSec, remainingSec: rem };
@@ -278,7 +286,10 @@
   /* ==================== Public Entry Points ==================== */
   function openWritingStudio(replaceHistory, opts) {
     const o = opts || {};
-    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('writing')) { UI.renderTitle(true); return; }
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('writing')) {
+      if (state.view !== 'title' && !(UI.hasActiveUntaggedFeedback && UI.hasActiveUntaggedFeedback())) UI.renderTitle(true);
+      return;
+    }
     if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -438,6 +449,11 @@
     }
 
     if (draft.phase === 'feedback' && draft.v1Feedback) {
+      const limFb = draft.timeLimitSec || promptObj.timeLimitSec || 2400;
+      const rewRem = Math.max(0, limFb - (draft.rewriteElapsedSec || 0));
+      const rewBtnText = draft.rewriteStarted
+        ? (draft.rewriteTimeLocked || rewRem <= 0 ? '返回已锁卷重修稿并提交 →' : ('继续强制重写（剩余 ' + formatMmSs(rewRem) + '） →'))
+        : '对照逐句批改，开始强制重写 →';
       return stepperHtml +
         '<section class="encounter-desk">' +
           headerBarHtml +
@@ -446,7 +462,7 @@
             '<strong>强制重写关卡：</strong>看完逐句改错后，必须重写同一篇（或集中重写问题段落），让修改真正进入肌肉记忆，方算完成今日写作任务！' +
           '</div>' +
           '<div class="output-actions-row">' +
-            '<button type="button" class="primary-btn" id="enterRewriteBtn">对照逐句批改，开始强制重写 →</button>' +
+            '<button type="button" class="primary-btn" id="enterRewriteBtn">' + Engine.escapeHtml(rewBtnText) + '</button>' +
           '</div>' +
         '</section>';
     }
@@ -495,13 +511,25 @@
     const v2B = draft.v2Feedback ? draft.v2Feedback.overallBand : v1B;
     const diff = Number((v2B - v1B).toFixed(1));
     const diffText = diff > 0 ? ('+' + diff.toFixed(1) + ' Band 突破！') : (diff === 0 ? '稳步夯实基本功' : '已沉淀错句经验');
+    let dailyAlreadySettled = Boolean(draft.dailySettled);
+    if (activeMount.fromDaily && Discipline && Discipline.loadState) {
+      const dst = Discipline.loadState();
+      const dPlan = dst && dst.todayPlan && dst.todayPlan.date === draft.date ? dst.todayPlan : null;
+      const outSeg = dPlan && dPlan.segments.find(function (s) { return s.id === 'output'; });
+      if (outSeg && (outSeg.writingDone || outSeg.completed)) dailyAlreadySettled = true;
+    }
+    const pendingSettleBanner = (activeMount.fromDaily && !dailyAlreadySettled)
+      ? '<div class="plan-scale-warn" style="margin-top:12px;">⚠ 本篇重修稿已安全归档，但今日写作打卡尚未完成结算（若前置复习/听力/阅读段落未完成，补完后点击下方「重新结算今日写作打卡」即可完成打卡，绝不丢稿）。</div>'
+      : '';
     return stepperHtml +
       '<section class="encounter-desk">' +
         '<div class="encounter-head"><h2>文试重修成卷 · ' + Engine.escapeHtml(promptObj.topic) + '</h2><span class="writing-overall-pill">v1 ' + v1B.toFixed(1) + ' → v2 <strong>' + v2B.toFixed(1) + '</strong>（' + diffText + '）</span></div>' +
         buildScorecardHtml(draft.v2Feedback, draft.taskType, '重修稿（v2）复评结果') +
+        pendingSettleBanner +
         '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
           (!activeMount.fromDaily ? '<button type="button" class="ghost-btn" id="writingViewHistoryBtn">查看历次版本与分数曲线</button>' : '') +
-          (!activeMount.fromDaily ? '<button type="button" class="primary-btn" id="writingStartNewBtn">开启下一篇限时写作 →</button>' : '<button type="button" class="primary-btn" id="writingToDailyReportBtn">查看今日修行战报 →</button>') +
+          (activeMount.fromDaily && !dailyAlreadySettled ? '<button type="button" class="primary-btn" id="writingRetrySettleBtn">重新结算今日写作打卡 ✓</button>' : '') +
+          (!activeMount.fromDaily ? '<button type="button" class="primary-btn" id="writingStartNewBtn">开启下一篇限时写作 →</button>' : '<button type="button" class="' + (dailyAlreadySettled ? 'primary-btn' : 'ghost-btn') + '" id="writingToDailyReportBtn">查看今日修行战报 →</button>') +
         '</div>' +
       '</section>';
   }
@@ -579,6 +607,73 @@
     } else {
       bindStudioEvents(draft, promptObj);
     }
+  }
+
+  function enterRewritePhase(fromDailyFlag) {
+    const isDaily = fromDailyFlag !== undefined ? Boolean(fromDailyFlag) : activeMount.fromDaily;
+    const cur = Writing.getActiveDraft(isDaily);
+    if (!cur) return null;
+    const seedV2 = cur.v2Text && cur.v2Text.trim() ? cur.v2Text : cur.v1Text;
+    const limit = cur.timeLimitSec || 2400;
+    if (!cur.rewriteStarted) {
+      // First entry into rewrite starts a fresh rewrite countdown (so v1 time-up never softlocks mandatory rewrite)
+      const res = Writing.updateActiveDraft({
+        phase: 'rewrite', v2Text: seedV2,
+        rewriteStarted: true, rewriteElapsedSec: 0, rewriteTimeLocked: false,
+        elapsedSec: 0, timeLocked: false
+      }, isDaily);
+      return res && res.draft;
+    }
+    // Returning from feedback MUST preserve elapsed rewrite time and lock state (never resets timer or unlocks locked paper!)
+    const keepElapsed = Math.min(limit, Math.max(cur.rewriteElapsedSec || 0, 0));
+    const keepLocked = Boolean(cur.rewriteTimeLocked || keepElapsed >= limit);
+    const res = Writing.updateActiveDraft({
+      phase: 'rewrite', v2Text: seedV2,
+      rewriteStarted: true, rewriteElapsedSec: keepElapsed, rewriteTimeLocked: keepLocked,
+      elapsedSec: keepElapsed, timeLocked: keepLocked
+    }, isDaily);
+    return res && res.draft;
+  }
+
+  function settleDailyWritingCheckin(draftObj, fb2Obj, opts) {
+    const cur = draftObj || Writing.getActiveDraft(true);
+    if (!cur || !Discipline || !Discipline.completeWritingWithRewrite) return { ok: false, error: '未检测到可结算的写作草稿' };
+    const callPayload = { promptId: cur.promptId, date: cur.date };
+    if (opts && opts.nowDate) callPayload.nowDate = opts.nowDate;
+    const fin = Discipline.completeWritingWithRewrite(callPayload);
+    if (!fin || !fin.ok) {
+      if (fin && fin.alreadyCompleted) {
+        Writing.updateActiveDraft({ dailySettled: true }, true);
+        UI.showToast('今日写作打卡已完成结算，不重复发放修为');
+      } else {
+        Writing.updateActiveDraft({ dailySettled: false }, true);
+        UI.showToast((fin && fin.error) || '今日写作打卡暂未结算，补完前置段落后可点「重新结算今日写作打卡」');
+      }
+      return { ok: false, fin: fin };
+    }
+    Writing.updateActiveDraft({ dailySettled: true }, true);
+    const totalAward = (fin.writingXp || 0) + (fin.bonusXp || 0) + (fin.restoredHeldXp || 0);
+    if (totalAward > 0) UI.awardCultivation(totalAward, false);
+    if (fin.needsSpeaking && global.SpireDailyView && global.SpireDailyView.renderActiveDailyStage) {
+      UI.showToast('写口双练第 1/2 步写作重修完成！继续完成口语输出即可打卡');
+      global.SpireDailyView.renderActiveDailyStage();
+      return { ok: true, navigated: true, fin: fin };
+    }
+    if (fin.planCompleted && UI.leaveFocusChrome && UI.renderDailyReportView) {
+      const fb = fb2Obj || cur.v2Feedback;
+      const bandLabel = fb ? ((fb.source === 'ai' ? '' : '离线估算 ') + 'Band ' + fb.overallBand.toFixed(1)) : '';
+      UI.showToast('重修成卷！' + bandLabel + '，今日修行已全部打卡完成！');
+      UI.leaveFocusChrome();
+      UI.renderDailyReportView(fin.report);
+      return { ok: true, navigated: true, fin: fin };
+    }
+    if (fin.fastRushPending) {
+      const remMin = Math.max(1, Math.ceil((fin.fastRushRemainingSec || 60) / 60));
+      UI.showToast('重修已完成！有效专注还差约 ' + remMin + ' 分钟满门槛后自动补打卡（已保留半数题目修为）');
+    } else {
+      UI.showToast('今日写作重修已结算（+' + totalAward + ' 修为）！');
+    }
+    return { ok: true, navigated: false, fin: fin };
   }
 
   function bindStudioEvents(draft, promptObj) {
@@ -663,8 +758,10 @@
           const fb = await Writing.gradeEssay(draft.taskType, promptObj, text, false, null, ac ? ac.signal : undefined);
           gradingInFlight = false;
           gradingAbort = null;
-          // Unlock timer for rewrite stage with fresh remaining buffer if original draft hit timeLocked
-          Writing.updateActiveDraft({ v1Text: text, v1Feedback: fb, phase: 'feedback', timeLocked: false }, activeMount.fromDaily);
+          // Keep rewrite lock untouched if rewrite already started; otherwise move cleanly to feedback
+          const fbPatch = { v1Text: text, v1Feedback: fb, phase: 'feedback' };
+          if (!draft.rewriteStarted) fbPatch.timeLocked = false;
+          Writing.updateActiveDraft(fbPatch, activeMount.fromDaily);
           Sound.SFX.hit(3);
           renderStudio();
         } catch (err) {
@@ -680,10 +777,7 @@
       $('enterRewriteBtn').addEventListener('click', function () {
         cancelDraftSaveDebounce();
         Sound.SFX.click();
-        const cur = Writing.getActiveDraft(activeMount.fromDaily) || draft;
-        const seedV2 = cur.v2Text && cur.v2Text.trim() ? cur.v2Text : cur.v1Text;
-        // Start a fresh rewrite timer so v1 time-up lock never softlocks mandatory rewrite!
-        Writing.updateActiveDraft({ phase: 'rewrite', v2Text: seedV2, elapsedSec: 0, timeLocked: false }, activeMount.fromDaily);
+        enterRewritePhase(activeMount.fromDaily);
         renderStudio();
         startWritingClock();
       });
@@ -694,7 +788,17 @@
         cancelDraftSaveDebounce();
         flushLiveWritingTimer();
         Sound.SFX.click();
-        Writing.updateActiveDraft({ phase: 'feedback' }, activeMount.fromDaily);
+        const curRw = Writing.getActiveDraft(activeMount.fromDaily) || draft;
+        const savedElapsed = Math.max(curRw.elapsedSec || 0, curRw.rewriteElapsedSec || 0, liveElapsedSec || 0);
+        const savedLocked = Boolean(curRw.timeLocked || curRw.rewriteTimeLocked || savedElapsed >= (curRw.timeLimitSec || 2400));
+        Writing.updateActiveDraft({
+          phase: 'feedback',
+          rewriteStarted: true,
+          rewriteElapsedSec: savedElapsed,
+          rewriteTimeLocked: savedLocked,
+          elapsedSec: savedElapsed,
+          timeLocked: savedLocked
+        }, activeMount.fromDaily);
         renderStudio();
       });
     }
@@ -752,33 +856,9 @@
 
           Sound.SFX.victory();
           if (activeMount.fromDaily && Discipline && Discipline.completeWritingWithRewrite) {
-            // Strictly enforce guards FIRST before granting ANY cultivation XP!
-            const fin = Discipline.completeWritingWithRewrite({
-              promptId: cur.promptId,
-              date: cur.date
-            });
-            if (!fin || !fin.ok) {
-              UI.showToast((fin && fin.error) || '今日写作打卡校验未通过，未发放修为');
-              renderStudio();
-              return;
-            }
-            const totalAward = (fin.writingXp || 0) + (fin.bonusXp || 0) + (fin.restoredHeldXp || 0);
-            if (totalAward > 0) UI.awardCultivation(totalAward, false);
-            if (fin.needsSpeaking && global.SpireDailyView && global.SpireDailyView.renderActiveDailyStage) {
-              UI.showToast('写口双练第 1/2 步写作重修完成！继续完成口语输出即可打卡');
-              global.SpireDailyView.renderActiveDailyStage();
-              return;
-            }
-            if (fin.planCompleted && UI.leaveFocusChrome && UI.renderDailyReportView) {
-              UI.showToast('重修成卷！' + (fb2.source === 'ai' ? '' : '离线估算 ') + 'Band ' + fb2.overallBand.toFixed(1) + '，今日修行已全部打卡完成！');
-              UI.leaveFocusChrome();
-              UI.renderDailyReportView(fin.report);
-              return;
-            }
-            if (fin.fastRushPending) {
-              const remMin = Math.max(1, Math.ceil((fin.fastRushRemainingSec || 60) / 60));
-              UI.showToast('重修已完成！有效专注还差约 ' + remMin + ' 分钟满门槛后自动补打卡（已保留半数题目修为）');
-            }
+            // Strictly enforce guards via idempotent settlement helper; if blocked (e.g. earlier segment unfinished), done view exposes retry button!
+            const sRes = settleDailyWritingCheckin(updated, fb2);
+            if (sRes && sRes.navigated) return;
           } else {
             // Standalone studio reward (after archive succeeds)
             const rf = Discipline ? Discipline.evaluateReward({ itemKey: 'writing:' + cur.promptId + ':' + cur.date, date: cur.date, commit: true }) : { factor: 1 };
@@ -816,6 +896,13 @@
         startWritingClock();
       });
     }
+    if ($('writingRetrySettleBtn')) {
+      $('writingRetrySettleBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        const sRes = settleDailyWritingCheckin(Writing.getActiveDraft(true) || draft, draft.v2Feedback);
+        if (!sRes || !sRes.navigated) renderStudio();
+      });
+    }
     if ($('writingToDailyReportBtn') && UI.renderDailyReportView) {
       $('writingToDailyReportBtn').addEventListener('click', function () {
         if (UI.leaveFocusChrome) UI.leaveFocusChrome();
@@ -829,6 +916,8 @@
     mountDailyWriting: mountDailyWriting,
     stopWritingTimers: stopWritingTimers,
     tickWritingClockOnce: tickWritingClockOnce,
+    enterRewritePhase: enterRewritePhase,
+    retryDailyWritingSettle: settleDailyWritingCheckin,
     drawWritingCurve: drawWritingCurve
   };
   UI.openWritingStudio = openWritingStudio;

@@ -772,7 +772,7 @@
     const clearXp = (nodeSave && nodeSave.ok && !c.usedAiInNode) ? (c.enemy.isBoss ? 100 : (c.enemy.isElite ? 45 : 26)) : 0;
     const cultRes = clearXp > 0 ? UI.awardCultivation(clearXp, false) : { brokeThrough: false, realm: Engine.getRealmInfo(Engine.loadMeta().cultivationXp).realm };
 
-    if (c.enemy.isBoss) { finishRun(true); return; }
+    if (c.enemy.isBoss) { state.combat = null; finishRun(true); return; }
 
     const healGain = Math.min(run.maxHp - run.hp, 8);
     run.hp += healGain;
@@ -783,6 +783,7 @@
       healGain: healGain,
       brokeThrough: cultRes.brokeThrough ? cultRes.realm.name : ''
     };
+    state.combat = null;
     state.view = 'loot';
     const postSave = Engine.saveRun(run);
     if (!postSave || !postSave.ok) UI.showToast('通关进度未能写入本地存储（旧存档已清理以防回档异常）');
@@ -810,6 +811,7 @@
       UI.showToast('本局结算写入本地存储失败，建议导出 JSON/CSV 备份');
     }
 
+    state.combat = null;
     state.view = 'end';
     UI.updateTopHud();
     UI.renderEndScreen(isVictory);

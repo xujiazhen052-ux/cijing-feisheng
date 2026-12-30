@@ -234,7 +234,8 @@
         Sound.SFX.click();
         const res = Discipline.downgradeFullToMin10();
         if (!res.ok) { UI.showToast(res.error || '切换失败'); return; }
-        if (res.bonusXp > 0) UI.awardCultivation(res.bonusXp, false);
+        const grantXp = (res.bonusXp || 0) + (res.restoredHeldXp || 0);
+        if (grantXp > 0) UI.awardCultivation(grantXp, false);
         UI.showToast('已平滑切为 10 分钟轻量保签模式，原有进度已保留且不断签！');
         if (res.planCompleted) renderDailyReportView(res.report);
         else openDailyFlow('min10', false, true);
@@ -609,7 +610,10 @@
   }
 
   function openDailyFlow(modeOverride, replaceHistory, requestFs) {
-    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('daily')) { UI.renderTitle(true); return; }
+    if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('daily')) {
+      if (state.view !== 'title' && !(UI.hasActiveUntaggedFeedback && UI.hasActiveUntaggedFeedback())) UI.renderTitle(true);
+      return;
+    }
     bindGlobalDailyDialogEvents();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
@@ -741,6 +745,7 @@
     }
     if ($('dailySwitchTimedReadBtn') && UI.openTimedReading) {
       $('dailySwitchTimedReadBtn').addEventListener('click', function () {
+        if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('timed_reading')) return;
         leaveFocusChrome();
         UI.openTimedReading(false, { fromDaily: true });
       });

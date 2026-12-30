@@ -1067,18 +1067,19 @@
     // Persist untagged wrong attempt into pending error-cause queue so refresh/navigation cannot bypass attribution
     if (!correct && !info.skipPendingTag) {
       if (!Array.isArray(meta.pendingErrorTags)) meta.pendingErrorTags = [];
-      meta.pendingErrorTags.unshift({
-        attemptId: attemptId,
-        mode: modeKey,
-        itemId: String(info.itemKey || info.itemId || ''),
-        label: String(info.sourceTag || info.itemKey || modeKey).slice(0, 80),
-        userAnswer: String(info.userAnswer || '').slice(0, 80),
-        correctAnswer: String(info.correctAnswer || '').slice(0, 80),
-        ts: logEntry.ts
-      });
-      if (meta.pendingErrorTags.length > 100) {
-        meta.pendingErrorTags.length = 100;
-        notifyStorageError('待补标错因队列已达 100 条上限，请尽快在首页完成标注以免最早错因遗失。');
+      if (meta.pendingErrorTags.length >= 100) {
+        // Reject new enqueue when full instead of silently dropping oldest untagged record!
+        notifyStorageError('待补标错因队列已满 100 条上限，已暂拒新错因入队，请先前往首页完成错因标注！');
+      } else {
+        meta.pendingErrorTags.unshift({
+          attemptId: attemptId,
+          mode: modeKey,
+          itemId: String(info.itemKey || info.itemId || ''),
+          label: String(info.sourceTag || info.itemKey || modeKey).slice(0, 80),
+          userAnswer: String(info.userAnswer || '').slice(0, 80),
+          correctAnswer: String(info.correctAnswer || '').slice(0, 80),
+          ts: logEntry.ts
+        });
       }
     }
 
@@ -1117,6 +1118,10 @@
     const meta = loadMeta();
     if (!Array.isArray(meta.pendingErrorTags)) meta.pendingErrorTags = [];
     if (meta.pendingErrorTags.some(function (x) { return x.attemptId === entry.attemptId; })) return true;
+    if (meta.pendingErrorTags.length >= 100) {
+      notifyStorageError('待补标错因队列已满 100 条上限，已暂拒新错因入队，请先前往首页完成错因标注！');
+      return false;
+    }
     meta.pendingErrorTags.unshift({
       attemptId: String(entry.attemptId).slice(0, 80),
       mode: String(entry.mode || 'listening_dictation').slice(0, 32),
@@ -1126,10 +1131,6 @@
       correctAnswer: String(entry.correctAnswer || '').slice(0, 80),
       ts: entry.ts || new Date().toISOString()
     });
-    if (meta.pendingErrorTags.length > 100) {
-      meta.pendingErrorTags.length = 100;
-      notifyStorageError('待补标错因队列已达 100 条上限，请尽快完成标注。');
-    }
     return saveMeta(meta).ok;
   }
 

@@ -304,6 +304,7 @@
       interruptions: [], // [{ date, ts, segmentId, segmentLabel, reason, note, elapsedSec }]
       dailyEarnedItems: {}, // { 'YYYY-MM-DD': { [itemKey]: 1 } }
       dailyWrongItems: {},  // { 'YYYY-MM-DD': { [itemKey]: 1 } } (wrong attempts do NOT block reward slot)
+      dailyScaleCapByDate: {}, // { 'YYYY-MM-DD': 0.15..1.0 } immutable daily bonusScale ceiling once started
       dailyReports: {} // { 'YYYY-MM-DD': reportObj }
     };
   }
@@ -440,6 +441,11 @@
     }
     const rawBonusScale = Number(raw.bonusScale);
     const bonusScale = Number.isFinite(rawBonusScale) ? Number(Math.max(0.15, Math.min(1.0, rawBonusScale)).toFixed(2)) : 1.0;
+    const rawCap = raw.lockedBonusScaleCap != null ? Number(raw.lockedBonusScaleCap) : NaN;
+    const hasProgress = Boolean(raw.started || (Number(raw.answeredCount) || 0) > 0 || (Number(raw.totalFocusSec) || 0) > 0 || raw.downgradedFromFull);
+    const lockedBonusScaleCap = Number.isFinite(rawCap)
+      ? Number(Math.max(0.15, Math.min(1.0, rawCap)).toFixed(2))
+      : ((mode === 'full' && hasProgress) ? bonusScale : (raw.downgradedFromFull ? bonusScale : null));
     const fastRushPending = Boolean(raw.fastRushPending);
     const lowAccuracyPending = Boolean(raw.lowAccuracyPending);
     return {
@@ -449,6 +455,7 @@
       upgradedFromMin10: Boolean(raw.upgradedFromMin10),
       downgradedFromFull: Boolean(raw.downgradedFromFull),
       bonusScale: bonusScale,
+      lockedBonusScaleCap: lockedBonusScaleCap,
       bonusScaleReason: String(raw.bonusScaleReason || '').slice(0, 140),
       segments: segs,
       activeSegmentIndex: activeIdx,
@@ -629,6 +636,19 @@
         });
         base.dailyWrongItems[dk] = cleanMap;
       });
+    }
+
+    if (parsed.dailyScaleCapByDate && typeof parsed.dailyScaleCapByDate === 'object' && !Array.isArray(parsed.dailyScaleCapByDate)) {
+      Object.keys(parsed.dailyScaleCapByDate).filter(parseDateKey).sort().slice(-7).forEach(function (dk) {
+        const v = Number(parsed.dailyScaleCapByDate[dk]);
+        if (Number.isFinite(v)) base.dailyScaleCapByDate[dk] = Number(Math.max(0.15, Math.min(1.0, v)).toFixed(2));
+      });
+    }
+    if (base.todayPlan && base.todayPlan.lockedBonusScaleCap != null) {
+      const prevCap = base.dailyScaleCapByDate[base.todayPlan.date];
+      base.dailyScaleCapByDate[base.todayPlan.date] = prevCap != null
+        ? Math.min(prevCap, base.todayPlan.lockedBonusScaleCap)
+        : base.todayPlan.lockedBonusScaleCap;
     }
 
     if (parsed.dailyReports && typeof parsed.dailyReports === 'object' && !Array.isArray(parsed.dailyReports)) {
@@ -826,6 +846,31 @@
     return Object.assign({ weekday: wd, weekdayLabel: WEEKDAY_LABELS[wd] }, st.weeklySchedule[wd] || defaultDayTemplate(wd));
   }
 
+  function getEffectiveScaleCap(st, dateStr, plan) {
+    let cap = null;
+    if (st && st.dailyScaleCapByDate && Number.isFinite(Number(st.dailyScaleCapByDate[dateStr]))) {
+      cap = Number(st.dailyScaleCapByDate[dateStr]);
+    }
+    if (plan && plan.lockedBonusScaleCap != null && Number.isFinite(Number(plan.lockedBonusScaleCap))) {
+      const pCap = Number(plan.lockedBonusScaleCap);
+      cap = cap == null ? pCap : Math.min(cap, pCap);
+    }
+    return cap == null ? null : Number(Math.max(0.15, Math.min(1.0, cap)).toFixed(2));
+  }
+
+  function lockDayScaleCap(st, dateStr, scaleVal) {
+    if (!st || !parseDateKey(dateStr)) return null;
+    if (!st.dailyScaleCapByDate) st.dailyScaleCapByDate = {};
+    const num = Number.isFinite(Number(scaleVal)) ? Number(Math.max(0.15, Math.min(1.0, Number(scaleVal))).toFixed(2)) : 1.0;
+    const prev = getEffectiveScaleCap(st, dateStr, st.todayPlan && st.todayPlan.date === dateStr ? st.todayPlan : null);
+    const nextCap = prev == null ? num : Math.min(prev, num);
+    st.dailyScaleCapByDate[dateStr] = nextCap;
+    if (st.todayPlan && st.todayPlan.date === dateStr) {
+      st.todayPlan.lockedBonusScaleCap = nextCap;
+    }
+    return nextCap;
+  }
+
   function saveWeeklySchedule(nextSchedule, todayOverride) {
     const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
     const st = loadState();
@@ -835,32 +880,38 @@
     });
     st.weeklySchedule = cleaned;
 
-    // If today's full plan hasn't started or has 0 progress, rebuild it immediately from the new schedule
-    if (st.todayPlan && st.todayPlan.date === todayStr && st.todayPlan.mode === 'full' && !st.todayPlan.started && st.todayPlan.answeredCount === 0 && (st.todayPlan.totalFocusSec || 0) === 0) {
-      st.todayPlan = buildPlanForDate(todayStr, 'full', st);
-    } else if (st.todayPlan && st.todayPlan.date === todayStr && st.todayPlan.mode === 'full' && !st.todayPlan.completed) {
-      // Mid-day edit on an already-started plan MUST NEVER raise bonusScale (prevents starting tiny plan then inflating bonus!)
-      const fresh = buildPlanForDate(todayStr, 'full', st);
-      const prevScale = Number.isFinite(Number(st.todayPlan.bonusScale)) ? Number(st.todayPlan.bonusScale) : 1.0;
-      if (fresh.bonusScale < prevScale) {
-        st.todayPlan.bonusScale = fresh.bonusScale;
-        st.todayPlan.bonusScaleReason = fresh.bonusScaleReason;
-      }
-      const byId = {};
-      fresh.segments.forEach(function (s) { byId[s.id] = s; });
-      st.todayPlan.segments.forEach(function (seg) {
-        // Never mutate completed, partially answered, or partially done output segments (prevents mid-day outputKind softlock!)
-        if (!seg.completed && seg.doneCount === 0 && !seg.writingDone && !seg.speakingDone && byId[seg.id]) {
-          seg.label = byId[seg.id].label;
-          seg.subtitle = byId[seg.id].subtitle;
-          seg.targetMinutes = byId[seg.id].targetMinutes;
-          seg.targetCount = byId[seg.id].targetCount;
-          seg.focus = byId[seg.id].focus;
-          seg.outputKind = byId[seg.id].outputKind;
-          seg.promptId = byId[seg.id].promptId;
-          seg.note = byId[seg.id].note;
+    const freshFull = buildPlanForDate(todayStr, 'full', st);
+    // If today's plan hasn't started and has 0 progress, rebuild cleanly and refresh unlocked day cap
+    if (st.todayPlan && st.todayPlan.date === todayStr && !st.todayPlan.started && st.todayPlan.answeredCount === 0 && (st.todayPlan.totalFocusSec || 0) === 0) {
+      if (st.dailyScaleCapByDate) delete st.dailyScaleCapByDate[todayStr];
+      if (st.todayPlan.mode === 'full') st.todayPlan = freshFull;
+    } else if (st.todayPlan && st.todayPlan.date === todayStr) {
+      // Mid-day edit on ANY started plan (full OR min10) MUST NEVER raise the locked daily bonusScale cap!
+      const existingCap = getEffectiveScaleCap(st, todayStr, st.todayPlan);
+      const baseCap = existingCap != null ? existingCap : (st.todayPlan.mode === 'full' ? (Number(st.todayPlan.bonusScale) || 1.0) : freshFull.bonusScale);
+      const nextCap = lockDayScaleCap(st, todayStr, Math.min(baseCap, freshFull.bonusScale));
+      if (st.todayPlan.mode === 'full' && !st.todayPlan.completed) {
+        const prevScale = Number.isFinite(Number(st.todayPlan.bonusScale)) ? Number(st.todayPlan.bonusScale) : 1.0;
+        if (nextCap < prevScale) {
+          st.todayPlan.bonusScale = nextCap;
+          st.todayPlan.bonusScaleReason = freshFull.bonusScaleReason;
         }
-      });
+        const byId = {};
+        freshFull.segments.forEach(function (s) { byId[s.id] = s; });
+        st.todayPlan.segments.forEach(function (seg) {
+          // Never mutate completed, partially answered, or partially done output segments (prevents mid-day outputKind softlock!)
+          if (!seg.completed && seg.doneCount === 0 && !seg.writingDone && !seg.speakingDone && byId[seg.id]) {
+            seg.label = byId[seg.id].label;
+            seg.subtitle = byId[seg.id].subtitle;
+            seg.targetMinutes = byId[seg.id].targetMinutes;
+            seg.targetCount = byId[seg.id].targetCount;
+            seg.focus = byId[seg.id].focus;
+            seg.outputKind = byId[seg.id].outputKind;
+            seg.promptId = byId[seg.id].promptId;
+            seg.note = byId[seg.id].note;
+          }
+        });
+      }
     }
     const res = saveState(st);
     return Object.assign({ schedule: st.weeklySchedule }, res);
@@ -927,6 +978,7 @@
         upgradedFromMin10: false,
         downgradedFromFull: false,
         bonusScale: 0.4,
+        lockedBonusScaleCap: null,
         bonusScaleReason: '',
         segments: [{
           id: 'min10',
@@ -1094,6 +1146,7 @@
       upgradedFromMin10: false,
       downgradedFromFull: false,
       bonusScale: bonusPolicy.bonusRatio,
+      lockedBonusScaleCap: null,
       bonusScaleReason: bonusPolicy.reason,
       segments: segments,
       activeSegmentIndex: 0,
@@ -1161,7 +1214,21 @@
       return getOrCreateTodayPlan('full', todayStr);
     }
     const full = buildPlanForDate(todayStr, 'full', st);
+    // Carry original day bonusScale ceiling across downgrade -> edit -> upgrade -> downgrade so bonusScale can NEVER be laundered upward!
+    const existingCap = getEffectiveScaleCap(st, todayStr, cur);
+    let cap = existingCap;
+    if (cur.downgradedFromFull) {
+      const fromMinScale = Number.isFinite(Number(cur.bonusScale)) ? Number(cur.bonusScale) : 0.4;
+      cap = cap == null ? fromMinScale : Math.min(cap, fromMinScale);
+    }
+    const finalScale = cap != null ? Number(Math.min(full.bonusScale, cap).toFixed(2)) : full.bonusScale;
+    full.bonusScale = finalScale;
+    full.lockedBonusScaleCap = finalScale;
+    if (cap != null && finalScale < 1.0 && !full.bonusScaleReason) {
+      full.bonusScaleReason = '当日初始计划奖金上限已锁定为 ×' + finalScale + '（+' + Math.round(60 * finalScale) + ' 修为），升降级或改计划不可抬高奖金';
+    }
     full.upgradedFromMin10 = true;
+    full.downgradedFromFull = Boolean(cur.downgradedFromFull);
     full.started = true;
     full.bonusClaimedRatio = cur.bonusClaimedRatio || 0;
     full.fastRushPending = Boolean(cur.fastRushPending);
@@ -1178,7 +1245,7 @@
     full.restStartedAt = cur.restStartedAt || 0;
     full.restEndAt = cur.restEndAt || 0;
     full.activeQuestionSnapshot = cur.activeQuestionSnapshot || null;
-    // Credit the 4 questions already completed in min10 into Segment 1 (review) if present
+    // Credit the questions already completed in min10 into Segment 1 (review) if present
     if (full.segments.length && full.segments[0].id === 'review' && cur.answeredCount > 0) {
       full.segments[0].doneCount = Math.min(full.segments[0].targetCount, cur.answeredCount);
       if (full.segments[0].doneCount >= full.segments[0].targetCount) {
@@ -1187,6 +1254,7 @@
       }
     }
     st.todayPlan = full;
+    lockDayScaleCap(st, todayStr, finalScale);
     saveState(st);
     return full;
   }
@@ -1198,7 +1266,7 @@
     const cur = st.todayPlan;
     if (!cur || cur.date !== todayStr) return { ok: false, error: '无进行中的今日计划' };
     if (cur.completed) return { ok: false, error: '今日计划已打卡完成，无需降级' };
-    if (cur.mode === 'min10') return { ok: true, plan: cur, bonusXp: 0, planCompleted: false };
+    if (cur.mode === 'min10') return { ok: true, plan: cur, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     if (cur.segments.some(function (s) { return s.id === 'mock'; })) {
       return { ok: false, error: '模考日不支持降级为 10 分钟模式，可选择半程速测模考' };
     }
@@ -1206,9 +1274,12 @@
     const totalTargetBefore = Math.max(1, cur.segments.reduce(function (sum, s) { return sum + (s.targetCount || 1); }, 0));
     const totalDoneBefore = cur.segments.reduce(function (sum, s) { return sum + (s.doneCount || 0); }, 0);
     const origScale = Number.isFinite(Number(cur.bonusScale)) ? Number(cur.bonusScale) : 1.0;
+    const lockedCap = lockDayScaleCap(st, todayStr, origScale);
+    const ceiling = lockedCap != null ? Math.min(origScale, lockedCap) : origScale;
     const minPlan = buildPlanForDate(todayStr, 'min10', st);
     minPlan.started = true;
     minPlan.downgradedFromFull = true;
+    minPlan.lockedBonusScaleCap = ceiling;
     minPlan.totalFocusSec = cur.totalFocusSec || 0;
     minPlan.answeredCount = cur.answeredCount || 0;
     minPlan.correctCount = cur.correctCount || 0;
@@ -1227,14 +1298,14 @@
 
     if (cur.answeredCount > 0) {
       const doneRatio = totalDoneBefore / totalTargetBefore;
-      // Downgrade scale MUST NEVER exceed original plan's bonusScale (prevents 0.15 small plan jumping to 0.40/0.85!)
-      minPlan.bonusScale = Number(Math.min(origScale, Math.max(0.4, Math.min(0.85, doneRatio))).toFixed(2));
+      // Downgrade scale MUST NEVER exceed original plan's locked ceiling!
+      minPlan.bonusScale = Number(Math.min(ceiling, Math.max(0.4, Math.min(0.85, doneRatio))).toFixed(2));
       minPlan.segments[0].doneCount = Math.min(minPlan.segments[0].targetCount, cur.answeredCount);
       if (minPlan.segments[0].doneCount >= minPlan.segments[0].targetCount) {
         minPlan.segments[0].completed = true;
       }
     } else {
-      minPlan.bonusScale = Number(Math.min(origScale, 0.4).toFixed(2));
+      minPlan.bonusScale = Number(Math.min(ceiling, 0.4).toFixed(2));
     }
 
     st.todayPlan = minPlan;
@@ -1279,6 +1350,9 @@
     if (isClockRollback(st, todayStr)) return plan;
     if (!st.todayPlan || st.todayPlan.date !== todayStr) st.todayPlan = plan;
     st.todayPlan.started = true;
+    // Lock the day's bonusScale ceiling upon start (for min10, ceiling = today's initial full schedule ratio!)
+    const dayPol = getPlanBonusPolicy(st.weeklySchedule[getWeekdayKey(todayStr)]);
+    lockDayScaleCap(st, todayStr, st.todayPlan.mode === 'full' ? st.todayPlan.bonusScale : dayPol.bonusRatio);
     st.todayPlan.updatedAt = new Date().toISOString();
     saveState(st);
     return st.todayPlan;
@@ -1290,6 +1364,15 @@
     const todayStr = parseDateKey(info.date) ? info.date : formatDateKey(new Date());
     const itemKey = String(info.itemKey || '').trim();
     const st = loadState();
+    // Clock rollback gate: rolling clock back to past dates can NEVER farm historical item XP!
+    if (isClockRollback(st, todayStr)) {
+      return { factor: 0, countsForDaily: false, duplicateToday: false, clockRollbackBlocked: true, reason: '系统日期回拨至历史日期，不发放历史修为' };
+    }
+    // Trimmed historical window guard: reject dates older than the 7-day retained dailyEarnedItems window so trimmed keys cannot be re-claimed!
+    const earnedDates = Object.keys(st.dailyEarnedItems || {}).filter(parseDateKey).sort();
+    if (earnedDates.length >= 7 && todayStr < earnedDates[0]) {
+      return { factor: 0, countsForDaily: false, duplicateToday: true, reason: '历史日期记录已归档裁剪，不重复发奖' };
+    }
     const earnedToday = (st.dailyEarnedItems && st.dailyEarnedItems[todayStr]) || {};
     const wrongToday = (st.dailyWrongItems && st.dailyWrongItems[todayStr]) || {};
 
@@ -1561,6 +1644,8 @@
 
     plan.started = true;
     plan.activeQuestionSnapshot = null;
+    const dayPolStep = getPlanBonusPolicy(st.weeklySchedule[getWeekdayKey(todayStr)]);
+    lockDayScaleCap(st, todayStr, plan.mode === 'full' ? plan.bonusScale : dayPolStep.bonusRatio);
     let segmentJustCompleted = false;
     if (info.countsForDaily !== false) {
       plan.answeredCount = (plan.answeredCount || 0) + 1;
@@ -1866,14 +1951,26 @@
 
   function completeWritingWithRewrite(info) {
     const o = info || {};
-    const todayStr = parseDateKey(o.date) ? o.date : formatDateKey(new Date());
-    evaluateStreak(todayStr);
-    const st = loadState();
-    const plan = st.todayPlan;
+    // Validate draft date strictly against real wall-clock local today (optional nowDate only for deterministic unit tests)
+    const realToday = parseDateKey(o.nowDate) ? o.nowDate : formatDateKey(new Date());
+    const draftDate = parseDateKey(o.date) ? o.date : realToday;
 
-    // ALL guards execute BEFORE any mutation to profile, XP, or storage!
-    if (plan && plan.date > todayStr) {
-      const gapD = diffDays(todayStr, plan.date);
+    // ALL guards run BEFORE evaluateStreak() or ANY mutation to streak/profile/XP/storage!
+    if (draftDate !== realToday) {
+      const gapD = diffDays(draftDate, realToday);
+      return {
+        ok: false,
+        crossMidnightBlocked: gapD === 1,
+        clockRollbackBlocked: gapD > 1 || gapD < 0,
+        error: '当前作文日期（' + draftDate + '）与今日（' + realToday + '）不一致，请新建今日草稿后再提交写作打卡',
+        writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false
+      };
+    }
+
+    const preSt = loadState();
+    const prePlan = preSt.todayPlan;
+    if (prePlan && prePlan.date > realToday) {
+      const gapD = diffDays(realToday, prePlan.date);
       return {
         ok: false,
         crossMidnightBlocked: gapD === 1,
@@ -1882,39 +1979,39 @@
         writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false
       };
     }
-    if (isClockRollback(st, todayStr)) {
+    if (isClockRollback(preSt, realToday)) {
       return { ok: false, clockRollbackBlocked: true, error: '系统时间回拨至历史日期，不予重复结算打卡与修为', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
-    if (!plan || plan.date !== todayStr) {
+    if (!prePlan || prePlan.date !== realToday) {
       return { ok: false, error: '今日无进行中的任务计划，无法提交写作打卡', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
-    const outIdx = plan.segments.findIndex(function (s) { return s.id === 'output'; });
+    const outIdx = prePlan.segments.findIndex(function (s) { return s.id === 'output'; });
     if (outIdx < 0) {
       return { ok: false, error: '今日计划不含写作输出段', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
-    const seg = plan.segments[outIdx];
-    if (seg.outputKind === 'speaking') {
+    const preSeg = prePlan.segments[outIdx];
+    if (preSeg.outputKind === 'speaking') {
       return { ok: false, error: '今日输出段安排为口语练习，与写作不匹配', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
     // Block skipping earlier unfinished segments!
-    if (plan.activeSegmentIndex !== outIdx && plan.segments.slice(0, outIdx).some(function (s) { return !s.completed; })) {
-      return { ok: false, error: '请先按顺序完成前面的修行段落，再提交今日写作打卡', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
+    if (prePlan.activeSegmentIndex !== outIdx && prePlan.segments.slice(0, outIdx).some(function (s) { return !s.completed; })) {
+      return { ok: false, orderBlocked: true, error: '请先按顺序完成前面的修行段落，再点击「重新结算今日写作打卡」', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
     // Prompt ownership check
-    if (seg.promptId && o.promptId && seg.promptId !== o.promptId) {
+    if (preSeg.promptId && o.promptId && preSeg.promptId !== o.promptId) {
       return { ok: false, error: '当前作文题目与今日任务流指定写作题不一致，请在任务流内完成指定题目的重修', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
     // Idempotency guard: never double-count writing completion
-    if (seg.completed || seg.writingDone) {
+    if (preSeg.completed || preSeg.writingDone) {
       return { ok: false, alreadyCompleted: true, error: '今日写作重修已完成，不重复计分', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
 
     // Zero trust in caller-supplied source/v2Band/rewriteCompleted/earnedXp: verify directly against SpireWriting archive!
-    const wantPromptId = seg.promptId || String(o.promptId || '');
+    const wantPromptId = preSeg.promptId || String(o.promptId || '');
     const wrStore = (global.SpireWriting && global.SpireWriting.loadStore) ? global.SpireWriting.loadStore() : null;
     const essays = (wrStore && Array.isArray(wrStore.essays)) ? wrStore.essays : [];
     const verifiedEssay = essays.find(function (e) {
-      if (!e || e.date !== todayStr) return false;
+      if (!e || e.date !== realToday) return false;
       if (wantPromptId && e.promptId !== wantPromptId) return false;
       return Array.isArray(e.versions) && e.versions.length >= 2 &&
         String(e.versions[0].text || '').trim().length > 0 &&
@@ -1924,6 +2021,15 @@
       return { ok: false, error: '未检测到今日完成强制重修（v1+v2）的归档作文，请先完成初稿批改与强制重写后再打卡', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
     }
 
+    // Evaluate streak rollover ONLY AFTER all guards succeed so rejected calls never mutate streak/latestSeenDate!
+    evaluateStreak(realToday);
+    const st = loadState();
+    const plan = st.todayPlan;
+    const seg = plan && plan.segments[outIdx];
+    if (!plan || plan.date !== realToday || !seg || seg.completed || seg.writingDone) {
+      return { ok: false, alreadyCompleted: Boolean(seg && (seg.completed || seg.writingDone)), error: '今日写作状态已变更，请刷新重试', writingXp: 0, bonusXp: 0, restoredHeldXp: 0, planCompleted: false };
+    }
+
     const v1 = verifiedEssay.versions[0];
     const v2 = verifiedEssay.versions[verifiedEssay.versions.length - 1];
     const verifiedSource = v2.source === 'ai' ? 'ai' : 'local_fallback';
@@ -1931,12 +2037,12 @@
     const verifiedV2Band = clampBandScore(v2.band, verifiedV1Band);
 
     // Compute writing XP internally with hard cap (<=34) and same-day idempotency committed atomically on `st`
-    const rewardKey = 'writing:' + verifiedEssay.promptId + ':' + todayStr;
-    const rf = evaluateReward({ itemKey: rewardKey, date: todayStr, commit: false });
+    const rewardKey = 'writing:' + verifiedEssay.promptId + ':' + realToday;
+    const rf = evaluateReward({ itemKey: rewardKey, date: realToday, commit: false });
     const baseXp = verifiedV2Band > verifiedV1Band ? 34 : 26;
     const writingXp = Math.max(0, Math.min(34, Math.round(baseXp * rf.factor)));
-    if (!st.dailyEarnedItems[todayStr]) st.dailyEarnedItems[todayStr] = {};
-    st.dailyEarnedItems[todayStr][rewardKey] = 1;
+    if (!st.dailyEarnedItems[realToday]) st.dailyEarnedItems[realToday] = {};
+    st.dailyEarnedItems[realToday][rewardKey] = 1;
 
     // ONLY update formal profile writing Band AFTER all guards pass AND ONLY for verified AI-graded essays!
     if (verifiedSource === 'ai' && verifiedV2Band >= 4.0 && verifiedV2Band <= 9.0) {
@@ -1958,7 +2064,7 @@
       if (nextIdx >= 0) plan.activeSegmentIndex = nextIdx;
     }
 
-    const fin = segFinished ? finalizeCheckinIfComplete(st, todayStr) : { newlyCompleted: false, bonusXp: 0, restoredHeldXp: 0, report: null };
+    const fin = segFinished ? finalizeCheckinIfComplete(st, realToday) : { newlyCompleted: false, bonusXp: 0, restoredHeldXp: 0, report: null };
     plan.updatedAt = new Date().toISOString();
     const saveRes = saveState(st);
     return {
@@ -2126,6 +2232,7 @@
     return {
       ok: saveRes.ok,
       bonusXp: saveRes.ok ? (fin.bonusXp || 0) : 0,
+      restoredHeldXp: saveRes.ok ? (fin.restoredHeldXp || 0) : 0,
       planCompleted: saveRes.ok && Boolean(fin.newlyCompleted),
       report: fin.report || null
     };

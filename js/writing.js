@@ -262,13 +262,17 @@
     const taskType = raw.taskType === 'task1' ? 'task1' : 'task2';
     const prompt = getPromptById(raw.promptId, taskType, raw.date);
     const validPhases = ['draft', 'feedback', 'rewrite', 'done'];
+    const phase = validPhases.includes(raw.phase) ? raw.phase : 'draft';
     const timeLimitSec = Number(raw.timeLimitSec) > 0 ? Math.min(3600, Math.round(Number(raw.timeLimitSec))) : prompt.timeLimitSec;
     const elapsedSec = Math.max(0, Math.min(7200, Math.round(Number(raw.elapsedSec) || 0)));
+    const rewriteStarted = Boolean(raw.rewriteStarted) || phase === 'rewrite' || phase === 'done' || Boolean(raw.v2Text && String(raw.v2Text).trim());
+    const rewriteElapsedSec = Math.max(0, Math.min(7200, Math.round(Number(raw.rewriteElapsedSec != null ? raw.rewriteElapsedSec : (phase === 'rewrite' ? elapsedSec : 0)) || 0)));
+    const rewriteTimeLocked = Boolean(raw.rewriteTimeLocked) || (rewriteStarted && rewriteElapsedSec >= timeLimitSec);
     return {
       date: typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : formatDateKey(new Date()),
       taskType: taskType,
       promptId: prompt.id,
-      phase: validPhases.includes(raw.phase) ? raw.phase : 'draft',
+      phase: phase,
       v1Text: String(raw.v1Text || '').slice(0, 12000),
       v1Feedback: sanitizeFeedback(raw.v1Feedback),
       v2Text: String(raw.v2Text || '').slice(0, 12000),
@@ -276,6 +280,10 @@
       timeLimitSec: timeLimitSec,
       elapsedSec: elapsedSec,
       timeLocked: Boolean(raw.timeLocked) || elapsedSec >= timeLimitSec,
+      rewriteStarted: rewriteStarted,
+      rewriteElapsedSec: rewriteElapsedSec,
+      rewriteTimeLocked: rewriteTimeLocked,
+      dailySettled: Boolean(raw.dailySettled),
       fromDaily: Boolean(raw.fromDaily),
       updatedAt: String(raw.updatedAt || '')
     };
@@ -445,6 +453,10 @@
       timeLimitSec: prompt.timeLimitSec,
       elapsedSec: 0,
       timeLocked: false,
+      rewriteStarted: false,
+      rewriteElapsedSec: 0,
+      rewriteTimeLocked: false,
+      dailySettled: false,
       fromDaily: fromDaily,
       updatedAt: new Date().toISOString()
     };
