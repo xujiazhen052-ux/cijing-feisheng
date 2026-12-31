@@ -482,6 +482,19 @@
       const lockedBannerV2 = isLocked
         ? '<div class="writing-locked-banner">⏱ 限时已到，重修稿已锁定（可继续对照批改审阅并提交复评，不可继续编辑）。</div>'
         : '';
+      let hasOtherDailySegs = false;
+      if (activeMount.fromDaily && Discipline && Discipline.loadState) {
+        const dstRw = Discipline.loadState();
+        const dPlanRw = dstRw && dstRw.todayPlan && dstRw.todayPlan.date === draft.date ? dstRw.todayPlan : null;
+        if (dPlanRw && dPlanRw.segments) {
+          hasOtherDailySegs = dPlanRw.segments.some(function (s) { return s.id !== 'output' && !s.completed; });
+        }
+      }
+      const submitV2Label = gradingInFlight
+        ? '正在复评重修稿…'
+        : (activeMount.fromDaily
+            ? (hasOtherDailySegs ? '提交重修稿 · 完成写作并继续下一项 ✓' : '提交重修稿 · 完成今日写作并打卡 ✓')
+            : '提交重修稿 · 复评并记入成长曲线 ✓');
       return stepperHtml +
         '<section class="encounter-desk">' +
           headerBarHtml + lockedBannerV2 +
@@ -499,7 +512,7 @@
               '<textarea id="writingV2Textarea" class="text-input output-textarea" rows="13"' + (isLocked ? ' readonly' : '') + ' placeholder="已为你载入初稿便于直接修改，请对照左侧逐句批改认真重写标出的问题句与问题段落…">' + Engine.escapeHtml(draft.v2Text) + '</textarea>' +
               '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
                 '<button type="button" class="ghost-btn" id="backToFeedbackBtn">← 回看完整批改</button>' +
-                '<button type="button" class="primary-btn" id="submitV2Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + (gradingInFlight ? '正在复评重修稿…' : (activeMount.fromDaily ? '提交重修稿 · 完成今日写作并打卡 ✓' : '提交重修稿 · 复评并记入成长曲线 ✓')) + '</button>' +
+                '<button type="button" class="primary-btn" id="submitV2Btn"' + (gradingInFlight ? ' disabled' : '') + '>' + Engine.escapeHtml(submitV2Label) + '</button>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -512,11 +525,15 @@
     const diff = Number((v2B - v1B).toFixed(1));
     const diffText = diff > 0 ? ('+' + diff.toFixed(1) + ' Band 突破！') : (diff === 0 ? '稳步夯实基本功' : '已沉淀错句经验');
     let dailyAlreadySettled = Boolean(draft.dailySettled);
+    let hasRemainingDailySegs = false;
     if (activeMount.fromDaily && Discipline && Discipline.loadState) {
       const dst = Discipline.loadState();
       const dPlan = dst && dst.todayPlan && dst.todayPlan.date === draft.date ? dst.todayPlan : null;
       const outSeg = dPlan && dPlan.segments.find(function (s) { return s.id === 'output'; });
       if (outSeg && (outSeg.writingDone || outSeg.completed)) dailyAlreadySettled = true;
+      if (dPlan && !dPlan.completed && dPlan.segments.some(function (s) { return !s.completed; })) {
+        hasRemainingDailySegs = true;
+      }
     }
     const pendingSettleBanner = (activeMount.fromDaily && !dailyAlreadySettled)
       ? '<div class="plan-scale-warn" style="margin-top:12px;">⚠ 本篇重修稿已安全归档，但今日写作打卡尚未完成结算（若前置复习/听力/阅读段落未完成，补完后点击下方「重新结算今日写作打卡」即可完成打卡，绝不丢稿）。</div>'
@@ -529,7 +546,8 @@
         '<div class="output-actions-row" style="gap:10px;flex-wrap:wrap;">' +
           (!activeMount.fromDaily ? '<button type="button" class="ghost-btn" id="writingViewHistoryBtn">查看历次版本与分数曲线</button>' : '') +
           (activeMount.fromDaily && !dailyAlreadySettled ? '<button type="button" class="primary-btn" id="writingRetrySettleBtn">重新结算今日写作打卡 ✓</button>' : '') +
-          (!activeMount.fromDaily ? '<button type="button" class="primary-btn" id="writingStartNewBtn">开启下一篇限时写作 →</button>' : '<button type="button" class="' + (dailyAlreadySettled ? 'primary-btn' : 'ghost-btn') + '" id="writingToDailyReportBtn">查看今日修行战报 →</button>') +
+          (activeMount.fromDaily && dailyAlreadySettled && hasRemainingDailySegs ? '<button type="button" class="primary-btn" id="writingContinueDailyBtn">继续下一项今日修行 →</button>' : '') +
+          (!activeMount.fromDaily ? '<button type="button" class="primary-btn" id="writingStartNewBtn">开启下一篇限时写作 →</button>' : '<button type="button" class="' + (dailyAlreadySettled && !hasRemainingDailySegs ? 'primary-btn' : 'ghost-btn') + '" id="writingToDailyReportBtn">' + (hasRemainingDailySegs ? '查看今日修行进度' : '查看今日修行战报 →') + '</button>') +
         '</div>' +
       '</section>';
   }
@@ -670,6 +688,8 @@
     if (fin.fastRushPending) {
       const remMin = Math.max(1, Math.ceil((fin.fastRushRemainingSec || 60) / 60));
       UI.showToast('重修已完成！有效专注还差约 ' + remMin + ' 分钟满门槛后自动补打卡（已保留半数题目修为）');
+    } else if (fin.plan && fin.plan.segments && fin.plan.segments.some(function (s) { return !s.completed; })) {
+      UI.showToast('今日写作重修已完成（+' + totalAward + ' 修为），可点下方「继续下一项今日修行」衔接其余段落！');
     } else {
       UI.showToast('今日写作重修已结算（+' + totalAward + ' 修为）！');
     }
@@ -901,6 +921,12 @@
         Sound.SFX.click();
         const sRes = settleDailyWritingCheckin(Writing.getActiveDraft(true) || draft, draft.v2Feedback);
         if (!sRes || !sRes.navigated) renderStudio();
+      });
+    }
+    if ($('writingContinueDailyBtn') && global.SpireDailyView && global.SpireDailyView.renderActiveDailyStage) {
+      $('writingContinueDailyBtn').addEventListener('click', function () {
+        Sound.SFX.click();
+        global.SpireDailyView.renderActiveDailyStage();
       });
     }
     if ($('writingToDailyReportBtn') && UI.renderDailyReportView) {

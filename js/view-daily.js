@@ -23,6 +23,11 @@
   let dailyReviewedSrsIds = [];
   let activeSessionDate = '';
   let exitHandlersBound = false;
+  let activeSrsVocabPendingTag = false;
+
+  function getShortSegLabel(seg) {
+    return String((seg && seg.label) || '').split(' · ')[0] || '今日修行';
+  }
 
   function formatMmSs(totalSec) {
     const s = Math.max(0, Math.floor(Number(totalSec) || 0));
@@ -79,11 +84,18 @@
     const dayCfg = Discipline.getDaySchedule();
     const totalMin = plan.segments.reduce(function (sum, s) { return sum + (s.targetMinutes || 0); }, 0);
     const doneSegs = plan.segments.filter(function (s) { return s.completed; }).length;
-    const activeSeg = plan.segments[plan.activeSegmentIndex] || plan.segments[0];
+    const activeSeg = (plan.segments[plan.activeSegmentIndex] && !plan.segments[plan.activeSegmentIndex].completed)
+      ? plan.segments[plan.activeSegmentIndex]
+      : (plan.segments.find(function (s) { return !s.completed; }) || plan.segments[0]);
+    const activeSegIdx = activeSeg ? plan.segments.indexOf(activeSeg) : 0;
+    const activeShort = getShortSegLabel(activeSeg);
     const inProgress = !plan.completed && (plan.started || plan.answeredCount > 0 || plan.totalFocusSec > 0 || plan.pomoState === 'rest');
     const focusedMin = Math.floor((plan.totalFocusSec || 0) / 60);
+    const unfinishedCount = plan.segments.filter(function (s) { return !s.completed; }).length;
+    const canDirectStart = !plan.completed && unfinishedCount > 0 && plan.pomoState !== 'rest';
+    const canPickFirst = canDirectStart && unfinishedCount > 1;
 
-    let mainBtnText = '开始今日修行';
+    let mainBtnText = canPickFirst ? ('开始今日修行 · 先练「' + activeShort + '」') : '开始今日修行';
     let mainBtnAction = 'start_full';
     if (plan.completed) {
       mainBtnText = '查看今日战报（已打卡 ✓）';
@@ -92,23 +104,46 @@
       mainBtnText = '继续 5 分钟专注休息 · 断点续学';
       mainBtnAction = 'resume';
     } else if (inProgress) {
-      mainBtnText = '继续今日修行 · 第 ' + (plan.activeSegmentIndex + 1) + '/' + plan.segments.length + ' 段' + (focusedMin > 0 ? ('（已专注 ' + focusedMin + ' 分钟）') : '');
+      mainBtnText = unfinishedCount === 0
+        ? ('继续巩固补打卡（已完成 ' + doneSegs + '/' + plan.segments.length + ' 段' + (focusedMin > 0 ? (' · 已专注 ' + focusedMin + ' 分钟') : '') + '）')
+        : ('继续今日修行 · 「' + activeShort + '」（已完成 ' + doneSegs + '/' + plan.segments.length + ' 段' + (focusedMin > 0 ? (' · 已专注 ' + focusedMin + ' 分钟') : '') + '）');
       mainBtnAction = 'resume';
     }
 
     const segmentsHtml = plan.segments.map(function (seg, idx) {
-      const cls = 'daily-step-item' + (seg.completed ? ' is-done' : (idx === plan.activeSegmentIndex && inProgress ? ' is-active' : ''));
+      const isPicked = !seg.completed && idx === activeSegIdx;
       const progressText = seg.completed
-        ? '已完成'
+        ? '✓ 已完成'
         : (seg.doneCount > 0 ? (seg.doneCount + '/' + seg.targetCount) : (seg.targetMinutes + ' 分钟'));
+      if (canDirectStart && !seg.completed) {
+        const goText = (inProgress && isPicked) ? '继续 →' : '开始 →';
+        return '<li class="daily-step-item is-clickable' + (isPicked ? ' is-active' : '') + '">' +
+          '<button type="button" class="daily-step-btn" data-home-start-seg="' + idx + '" aria-label="直接开始：' + Engine.escapeHtml(seg.label) + '">' +
+            '<span class="daily-step-main">' +
+              '<span class="daily-step-title">' + Engine.escapeHtml(seg.label) + '</span>' +
+              '<span class="daily-step-sub">' + Engine.escapeHtml(seg.note || seg.subtitle) + '</span>' +
+            '</span>' +
+            '<span class="daily-step-right">' +
+              '<span class="daily-step-meta">' + Engine.escapeHtml(progressText) + '</span>' +
+              '<span class="daily-step-go' + (isPicked ? ' is-active' : '') + '">' + goText + '</span>' +
+            '</span>' +
+          '</button>' +
+        '</li>';
+      }
+      const cls = 'daily-step-item' + (seg.completed ? ' is-done' : (isPicked ? ' is-active' : ''));
       return '<li class="' + cls + '">' +
         '<div class="daily-step-main">' +
           '<span class="daily-step-title">' + Engine.escapeHtml(seg.label) + '</span>' +
           '<span class="daily-step-sub">' + Engine.escapeHtml(seg.note || seg.subtitle) + '</span>' +
         '</div>' +
-        '<span class="daily-step-meta">' + Engine.escapeHtml(progressText) + '</span>' +
+        '<div class="daily-step-right">' +
+          '<span class="daily-step-meta">' + Engine.escapeHtml(progressText) + '</span>' +
+        '</div>' +
       '</li>';
     }).join('');
+    const roadmapHintHtml = canPickFirst
+      ? '<div class="daily-roadmap-hint">直接点击下方任意未完成项即可立即开始练习，全部完成即打卡</div>'
+      : '';
 
     const weekDotsHtml = streak.weekSlots.map(function (slot) {
       const labelMap = { done: '已打卡', shield: '护签符保护', today: '今日待打卡', miss: '未打卡', future: '未到' };
@@ -182,12 +217,41 @@
       lowAccHtml +
       pendingErrHtml +
       adaptiveBannerHtml +
+      roadmapHintHtml +
       '<ol class="daily-roadmap-list">' + segmentsHtml + '</ol>' +
       '<div class="daily-hero-actions">' +
         '<button type="button" class="primary-btn daily-primary-cta" id="startDailyMainBtn" data-daily-action="' + mainBtnAction + '">' + Engine.escapeHtml(mainBtnText) + '</button>' +
         '<div class="daily-secondary-links">' + secondaryActions.join('<span class="crumb-sep" aria-hidden="true">·</span>') + '</div>' +
       '</div>' +
     '</section>';
+  }
+
+  function startDailyFromSegment(segIdx, replaceHistory, requestFs) {
+    const pending = Engine.getPendingErrorTags ? Engine.getPendingErrorTags() : [];
+    if (pending.length > 0) {
+      UI.showToast('请先在上方补标遗留的 ' + pending.length + ' 道错题错因，再开启新一轮专注修行！');
+      return { ok: false, blockedByErrorTag: true };
+    }
+    const plan = Discipline.getOrCreateTodayPlan();
+    if (!plan) return { ok: false };
+    if (plan.completed) {
+      openDailyReportModalOrView();
+      return { ok: true, planCompleted: true };
+    }
+    if (plan.pomoState === 'rest') {
+      openDailyFlow(null, Boolean(replaceHistory), Boolean(requestFs));
+      return { ok: true, resumedRest: true };
+    }
+    if (plan.segments.length > 1) {
+      const sel = Discipline.selectActiveSegment(segIdx);
+      if (!sel || !sel.ok) {
+        UI.showToast((sel && sel.error) || '该项已完成或暂不可切换');
+        return sel || { ok: false };
+      }
+    }
+    Sound.SFX.click();
+    openDailyFlow(plan.mode === 'min10' ? 'min10' : 'full', Boolean(replaceHistory), Boolean(requestFs));
+    return { ok: true, segment: Discipline.getOrCreateTodayPlan().segments[segIdx] || null };
   }
 
   function bindDailyHomeEvents() {
@@ -200,6 +264,11 @@
           UI.showToast('已补标错因，已同步更新 SM-2 与明日配比');
           UI.renderTitle(true);
         }
+      });
+    });
+    document.querySelectorAll('[data-home-start-seg]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        startDailyFromSegment(Number(btn.getAttribute('data-home-start-seg')), false, true);
       });
     });
     if ($('startDailyMainBtn')) {
@@ -333,15 +402,35 @@
       ? '<div class="plan-scale-warn" style="margin:0 0 12px;">⚖ ' + Engine.escapeHtml(policy.reason) + '</div>'
       : '<div class="muted-note" style="margin:0 0 10px;">✓ 满足满额打卡标准（≥' + Discipline.MIN_FULL_SEGMENTS + ' 段且总题量 ≥' + Discipline.MIN_FULL_ITEMS + ' 题），完成可获 100% 打卡修为奖金（+60 修为）。</div>';
 
+    const segOrder = Discipline.SEGMENT_ORDER || ['review', 'listening', 'reading', 'output'];
+    const segShortMap = Discipline.SEGMENT_SHORT_LABELS || { review: '错题复习', listening: '听力精听', reading: '阅读限时', output: '写/口输出' };
+    const enabledKeys = segOrder.filter(function (k) { return d[k] && d[k].enabled; });
+    const effectiveFirst = (d.startFirst && enabledKeys.includes(d.startFirst)) ? d.startFirst : (enabledKeys[0] || 'listening');
+    d.startFirst = effectiveFirst;
+    const orderedKeys = enabledKeys.length > 1
+      ? [effectiveFirst].concat(enabledKeys.filter(function (k) { return k !== effectiveFirst; }))
+      : enabledKeys;
+    const orderPreviewHtml = (!d.isMockDay && orderedKeys.length > 1)
+      ? '<div class="plan-order-preview"><strong>当前开始顺序：</strong>' + orderedKeys.map(function (k, idx) {
+          return '<span class="plan-order-chip' + (idx === 0 ? ' is-first' : '') + '">' + (idx === 0 ? '★ ' : '') + Engine.escapeHtml(segShortMap[k] || k) + '</span>';
+        }).join('<span class="crumb-sep" aria-hidden="true">→</span>') + '</div>'
+      : '';
+    const renderFirstCtrl = function (key) {
+      if (d.isMockDay || !d[key] || !d[key].enabled || enabledKeys.length <= 1) return '';
+      if (effectiveFirst === key) return '<span class="plan-first-badge">★ 先开始</span>';
+      return '<button type="button" class="plan-first-btn" data-pe-first="' + key + '">设为先开始</button>';
+    };
+
     host.innerHTML =
       '<div class="plan-day-tabs segmented" role="tablist" aria-label="选择星期">' + tabsHtml + '</div>' +
-      '<p class="muted-note" style="margin:8px 0 8px;">正在设置 <strong>' + Engine.escapeHtml(Discipline.WEEKDAY_LABELS[planEditorDay]) + '</strong> 的四项安排（当前预计总时长：<strong>' + (d.isMockDay ? 65 : totalDayMin) + ' 分钟</strong>）。保存后点首页「今日修行」即按此顺序自动串行。</p>' +
+      '<p class="muted-note" style="margin:8px 0 8px;">正在设置 <strong>' + Engine.escapeHtml(Discipline.WEEKDAY_LABELS[planEditorDay]) + '</strong> 的四项安排（当前预计总时长：<strong>' + (d.isMockDay ? 65 : totalDayMin) + ' 分钟</strong>）。可任选一项设为「先开始」，保存后自动排在第 1 段。</p>' +
       policyHtml +
+      orderPreviewHtml +
       '<label class="switch-row" style="margin-bottom:12px;"><input type="checkbox" id="peMockDayOn"' + (d.isMockDay ? ' checked' : '') + '><span><strong>设为固定模考日</strong>（周六默认开启：直接进入听力+阅读严格限时整套模考并校准七维 Elo）</span></label>' +
 
       '<div class="plan-slot-grid">' +
-        '<div class="plan-slot-card">' +
-          '<label class="switch-row"><input type="checkbox" id="peRevOn"' + (d.review.enabled ? ' checked' : '') + '><strong>1. 错题与错词复习</strong></label>' +
+        '<div class="plan-slot-card' + (!d.isMockDay && d.review.enabled && effectiveFirst === 'review' ? ' is-first-slot' : '') + '">' +
+          '<div class="plan-slot-head"><label class="switch-row"><input type="checkbox" id="peRevOn"' + (d.review.enabled ? ' checked' : '') + '><strong>1. 错题与错词复习</strong></label>' + renderFirstCtrl('review') + '</div>' +
           '<div class="plan-slot-fields">' +
             '<label>时长(分)<input type="number" id="peRevMin" class="text-input" min="5" max="60" value="' + d.review.minutes + '"></label>' +
             '<label>目标题数<input type="number" id="peRevCnt" class="text-input" min="2" max="20" value="' + d.review.count + '"></label>' +
@@ -349,8 +438,8 @@
           '<input type="text" id="peRevNote" class="text-input" maxlength="60" value="' + Engine.escapeHtml(d.review.note) + '" placeholder="今日复习备注（如：清空到期错题+听写错词）">' +
         '</div>' +
 
-        '<div class="plan-slot-card">' +
-          '<label class="switch-row"><input type="checkbox" id="peLisOn"' + (d.listening.enabled ? ' checked' : '') + '><strong>2. 雅思听力精听</strong></label>' +
+        '<div class="plan-slot-card' + (!d.isMockDay && d.listening.enabled && effectiveFirst === 'listening' ? ' is-first-slot' : '') + '">' +
+          '<div class="plan-slot-head"><label class="switch-row"><input type="checkbox" id="peLisOn"' + (d.listening.enabled ? ' checked' : '') + '><strong>2. 雅思听力精听</strong></label>' + renderFirstCtrl('listening') + '</div>' +
           '<div class="plan-slot-fields">' +
             '<label>时长(分)<input type="number" id="peLisMin" class="text-input" min="10" max="90" value="' + d.listening.minutes + '"></label>' +
             '<label>目标题数<input type="number" id="peLisCnt" class="text-input" min="3" max="20" value="' + d.listening.count + '"></label>' +
@@ -359,8 +448,8 @@
           '<input type="text" id="peLisNote" class="text-input" maxlength="60" value="' + Engine.escapeHtml(d.listening.note) + '" placeholder="今日听力重点（如：Part 1 拼写+转折词）">' +
         '</div>' +
 
-        '<div class="plan-slot-card">' +
-          '<label class="switch-row"><input type="checkbox" id="peReadOn"' + (d.reading.enabled ? ' checked' : '') + '><strong>3. 雅思阅读限时</strong></label>' +
+        '<div class="plan-slot-card' + (!d.isMockDay && d.reading.enabled && effectiveFirst === 'reading' ? ' is-first-slot' : '') + '">' +
+          '<div class="plan-slot-head"><label class="switch-row"><input type="checkbox" id="peReadOn"' + (d.reading.enabled ? ' checked' : '') + '><strong>3. 雅思阅读限时</strong></label>' + renderFirstCtrl('reading') + '</div>' +
           '<div class="plan-slot-fields">' +
             '<label>时长(分)<input type="number" id="peReadMin" class="text-input" min="10" max="90" value="' + d.reading.minutes + '"></label>' +
             '<label>目标题数<input type="number" id="peReadCnt" class="text-input" min="3" max="20" value="' + d.reading.count + '"></label>' +
@@ -369,8 +458,8 @@
           '<input type="text" id="peReadNote" class="text-input" maxlength="60" value="' + Engine.escapeHtml(d.reading.note) + '" placeholder="今日阅读重点（如：先定位再区分 F/NG）">' +
         '</div>' +
 
-        '<div class="plan-slot-card">' +
-          '<label class="switch-row"><input type="checkbox" id="peOutOn"' + (d.output.enabled ? ' checked' : '') + '><strong>4. 写作 / 口语输出</strong></label>' +
+        '<div class="plan-slot-card' + (!d.isMockDay && d.output.enabled && effectiveFirst === 'output' ? ' is-first-slot' : '') + '">' +
+          '<div class="plan-slot-head"><label class="switch-row"><input type="checkbox" id="peOutOn"' + (d.output.enabled ? ' checked' : '') + '><strong>4. 写作 / 口语输出</strong></label>' + renderFirstCtrl('output') + '</div>' +
           '<div class="plan-slot-fields">' +
             '<label>时长(分)<input type="number" id="peOutMin" class="text-input" min="10" max="60" value="' + d.output.minutes + '"></label>' +
             '<label>当天训练项<select id="peOutKind" class="text-input">' + optHtml(Discipline.OUTPUT_FOCUS_OPTS, d.output.kind) + '</select></label>' +
@@ -389,6 +478,18 @@
         readCurrentDayFormIntoDraft();
         planEditorDay = btn.getAttribute('data-pe-day');
         renderPlanEditorBody();
+      });
+    });
+
+    host.querySelectorAll('[data-pe-first]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        readCurrentDayFormIntoDraft();
+        const k = btn.getAttribute('data-pe-first');
+        if (planEditorDraft && planEditorDraft[planEditorDay] && planEditorDraft[planEditorDay][k] && planEditorDraft[planEditorDay][k].enabled) {
+          planEditorDraft[planEditorDay].startFirst = k;
+          Sound.SFX.click();
+          renderPlanEditorBody();
+        }
       });
     });
 
@@ -466,6 +567,7 @@
           leaveFocusChrome();
           renderDailyReportView(res.report);
         } else {
+          UI.showToast('✓ 口语输出已完成（+' + totalXp + ' 修为），自动衔接下一项修行！');
           renderActiveDailyStage();
         }
       });
@@ -652,8 +754,15 @@
     const focusMin = Math.floor((plan.totalFocusSec || 0) / 60);
 
     const pills = plan.segments.map(function (s, idx) {
-      const cls = 'focus-seg-pill' + (s.completed ? ' done' : (idx === plan.activeSegmentIndex ? ' active' : ''));
-      return '<span class="' + cls + '">' + Engine.escapeHtml(s.label.split(' · ')[0]) + ' ' + s.doneCount + '/' + s.targetCount + '</span>';
+      const shortName = getShortSegLabel(s);
+      const countText = s.doneCount + '/' + s.targetCount;
+      if (s.completed) {
+        return '<span class="focus-seg-pill done">✓ ' + Engine.escapeHtml(shortName) + ' ' + countText + '</span>';
+      }
+      if (idx === plan.activeSegmentIndex) {
+        return '<span class="focus-seg-pill active" aria-current="step">▶ ' + Engine.escapeHtml(shortName) + ' ' + countText + '</span>';
+      }
+      return '<button type="button" class="focus-seg-pill is-switchable" data-switch-daily-seg="' + idx + '" title="点击切换先练「' + Engine.escapeHtml(shortName) + '」（当前进度保留）">' + Engine.escapeHtml(shortName) + ' ' + countText + '</button>';
     }).join('');
 
     return '<header class="focus-topbar">' +
@@ -668,6 +777,65 @@
       '</div>' +
       '<div class="focus-progress-track" aria-label="今日总进度 ' + pct + '%"><div class="focus-progress-fill" style="width:' + pct + '%"></div></div>' +
     '</header>';
+  }
+
+  function switchDailySegment(targetIdx) {
+    if (state.view !== 'daily') return { ok: false, error: '当前不在专注模式中' };
+    if ((UI.hasActiveUntaggedFeedback && UI.hasActiveUntaggedFeedback()) || activeSrsVocabPendingTag) {
+      UI.showToast('请先为当前错题选择 1 个错因标签，再切换其他段落！');
+      return { ok: false, blockedByErrorTag: true };
+    }
+    const plan = Discipline.getOrCreateTodayPlan(null, activeSessionDate || undefined);
+    if (!plan || plan.pomoState === 'rest') {
+      UI.showToast('5 分钟强制呼吸休息进行中，休息结束后即可切换段落');
+      return { ok: false, blockedByRest: true };
+    }
+    if (tickAccumSec > 0) {
+      Discipline.tickFocusSeconds(tickAccumSec, undefined, activeSessionDate || undefined);
+      tickAccumSec = 0;
+    }
+    if (UI.cancelPendingAi) UI.cancelPendingAi();
+    Sound.stopSpeech();
+    UI.stopWaveAnim();
+    UI.stopRoundTimer();
+    if (global.SpireWritingView && global.SpireWritingView.stopWritingTimers) {
+      global.SpireWritingView.stopWritingTimers();
+    }
+    if (speakingTimerId) { clearInterval(speakingTimerId); speakingTimerId = null; }
+    speakingRunning = false;
+    if ($('dailyOutputTextarea')) {
+      const checks = [];
+      document.querySelectorAll('[data-output-check]').forEach(function (chk) {
+        if (chk.checked) checks.push(Number(chk.getAttribute('data-output-check')));
+      });
+      Discipline.saveOutputDraft($('dailyOutputTextarea').value, checks, activeSessionDate || undefined);
+    }
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
+
+    const res = Discipline.selectActiveSegment(targetIdx, activeSessionDate || undefined);
+    if (!res || !res.ok) {
+      UI.showToast((res && res.error) || '无法切换至该段落');
+      return res || { ok: false };
+    }
+    Sound.SFX.click();
+    state.combat = null;
+    activeSrsVocabPendingTag = false;
+    if (res.changed) {
+      UI.showToast('已切换至「' + getShortSegLabel(res.segment) + '」，原段落进度已自动保留');
+    }
+    renderActiveDailyStage();
+    return res;
+  }
+
+  function bindFocusBarEvents() {
+    if ($('dailyExitFocusBtn')) {
+      $('dailyExitFocusBtn').addEventListener('click', function () { requestExitFocus(); });
+    }
+    document.querySelectorAll('[data-switch-daily-seg]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        switchDailySegment(Number(btn.getAttribute('data-switch-daily-seg')));
+      });
+    });
   }
 
   function renderActiveDailyStage() {
@@ -740,9 +908,7 @@
         '<div id="combatBody" class="focus-desk-host"></div>' +
       '</div>';
 
-    if ($('dailyExitFocusBtn')) {
-      $('dailyExitFocusBtn').addEventListener('click', function () { requestExitFocus(); });
-    }
+    bindFocusBarEvents();
     if ($('dailySwitchTimedReadBtn') && UI.openTimedReading) {
       $('dailySwitchTimedReadBtn').addEventListener('click', function () {
         if (UI.isErrorTagGateBlocked && UI.isErrorTagGateBlocked('timed_reading')) return;
@@ -768,6 +934,7 @@
     let solved = false;
     let pendingVocabAttemptId = '';
     let vocabTagPicked = false;
+    activeSrsVocabPendingTag = false;
     const cardStartedAt = Date.now();
     if (Discipline.saveActiveQuestionSnapshot) {
       Discipline.saveActiveQuestionSnapshot({ kind: 'srs_vocab', cardId: srsCard.id, word: word }, plan.date);
@@ -791,7 +958,7 @@
         '</section>' +
       '</div>';
 
-    if ($('dailyExitFocusBtn')) $('dailyExitFocusBtn').addEventListener('click', function () { requestExitFocus(); });
+    bindFocusBarEvents();
     if ($('srsVocabPlayBtn')) $('srsVocabPlayBtn').addEventListener('click', function () { Sound.speakText(word, { rate: 0.94 }); });
     if ($('srsVocabSlowBtn')) $('srsVocabSlowBtn').addEventListener('click', function () { usedSlow = true; Sound.speakText(word, { rate: 0.75 }); });
     setTimeout(function () {
@@ -814,6 +981,7 @@
           if (global.SpireSRS) global.SpireSRS.recordReview(srsCard.id, { kind: 'vocab', word: word, correct: false, errorType: 'spelling_err', trapBoost: true, date: plan.date });
           if (!pendingVocabAttemptId && Engine.addPendingErrorTag) {
             pendingVocabAttemptId = 'srs_vocab_' + key + '_' + Date.now().toString(36);
+            activeSrsVocabPendingTag = true;
             Engine.addPendingErrorTag({
               attemptId: pendingVocabAttemptId,
               mode: 'listening_dictation',
@@ -870,6 +1038,7 @@
             b.addEventListener('click', function () {
               const tid = b.getAttribute('data-srs-vtag');
               vocabTagPicked = true;
+              activeSrsVocabPendingTag = false;
               if (pendingVocabAttemptId) Engine.tagAttemptError(pendingVocabAttemptId, tid);
               if (global.SpireSRS) global.SpireSRS.updateCardErrorType(srsCard.id, tid, plan.date);
               box.querySelectorAll('[data-srs-vtag]').forEach(function (x) { x.classList.toggle('active', x === b); });
@@ -925,7 +1094,7 @@
           (seg.outputKind === 'both' ? '<div class="daily-encourage-note" style="margin-bottom:10px;">写口双练（第 1/2 步：限时写作与强制重修）——完成后自动进入口语 Part 2/3 训练。</div>' : '') +
           '<div id="dailyWritingHost"></div>' +
         '</div>';
-      if ($('dailyExitFocusBtn')) $('dailyExitFocusBtn').addEventListener('click', function () { requestExitFocus(); });
+      bindFocusBarEvents();
       UI.mountDailyWriting($('dailyWritingHost'), plan, seg);
       return;
     }
@@ -951,6 +1120,9 @@
         '<button type="button" class="ghost-btn" id="resetSpeakTimerBtn">重置</button>' +
       '</div>';
 
+    const hasOtherUnfinished = plan.segments.some(function (s, idx) { return idx !== plan.activeSegmentIndex && !s.completed; });
+    const completeBtnLabel = hasOtherUnfinished ? '完成口语输出，继续下一项修行 →' : '完成口语输出，生成今日战报 →';
+
     $('stage').innerHTML =
       '<div class="focus-stage-shell">' +
         buildFocusBarHtml(plan) +
@@ -975,14 +1147,12 @@
             checklistHtml +
           '</div>' +
           '<div class="output-actions-row">' +
-            '<button type="button" class="primary-btn" id="completeOutputSegBtn">完成口语输出，生成今日战报 →</button>' +
+            '<button type="button" class="primary-btn" id="completeOutputSegBtn">' + Engine.escapeHtml(completeBtnLabel) + '</button>' +
           '</div>' +
         '</section>' +
       '</div>';
 
-    if ($('dailyExitFocusBtn')) {
-      $('dailyExitFocusBtn').addEventListener('click', function () { requestExitFocus(); });
-    }
+    bindFocusBarEvents();
 
     const collectChecks = function () {
       const arr = [];
@@ -1066,6 +1236,7 @@
           UI.showToast('本段已完成！还差约 ' + remMin + ' 分钟有效专注满门槛后自动补打卡（已保留半数题目修为）');
           renderActiveDailyStage();
         } else {
+          UI.showToast('✓ 口语输出已完成（+' + totalXp + ' 修为），自动衔接下一项修行！');
           renderActiveDailyStage();
         }
       });
@@ -1241,6 +1412,8 @@
     bindDailyHomeEvents: bindDailyHomeEvents,
     openPlanConfigDialog: openPlanConfigDialog,
     openDailyFlow: openDailyFlow,
+    startDailyFromSegment: startDailyFromSegment,
+    switchDailySegment: switchDailySegment,
     renderActiveDailyStage: renderActiveDailyStage,
     pickModeForDailySegment: pickModeForDailySegment,
     requestExitFocus: requestExitFocus,

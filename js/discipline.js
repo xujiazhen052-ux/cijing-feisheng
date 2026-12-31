@@ -16,6 +16,13 @@
     mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日'
   };
   const WEEKDAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const SEGMENT_ORDER = ['review', 'listening', 'reading', 'output'];
+  const SEGMENT_SHORT_LABELS = {
+    review: '错题复习',
+    listening: '听力精听',
+    reading: '阅读限时',
+    output: '写/口输出'
+  };
 
   const LISTENING_FOCUS_OPTS = [
     { id: 'mixed', label: '全项精听（填空+干扰+地图）' },
@@ -215,6 +222,7 @@
     const isMockDay = dayKey === 'sat';
     return {
       isMockDay: isMockDay,
+      startFirst: 'review',
       review: { enabled: true, minutes: 20, count: 8, note: 'SM-2 到期错题与易错词高频优先复习' },
       listening: { enabled: true, minutes: 40, count: 10, focus: 'mixed', note: '精听 1 个 Section，重点抓转折与拼写' },
       reading: { enabled: true, minutes: 35, count: 8, focus: 'mixed', note: '限时 1 篇（20 分钟/篇节奏），优先练最弱题型' },
@@ -247,6 +255,7 @@
 
     const out = {
       isMockDay: typeof src.isMockDay === 'boolean' ? src.isMockDay : def.isMockDay,
+      startFirst: SEGMENT_ORDER.includes(src.startFirst) ? src.startFirst : def.startFirst,
       review: {
         enabled: rSrc.enabled !== false,
         minutes: clampInt(rSrc.minutes, 5, 60, def.review.minutes),
@@ -277,6 +286,10 @@
     // Guarantee at least 1 enabled segment per day
     if (!out.review.enabled && !out.listening.enabled && !out.reading.enabled && !out.output.enabled) {
       out.listening.enabled = true;
+    }
+    // Ensure startFirst always points to an enabled segment
+    if (!out[out.startFirst] || !out[out.startFirst].enabled) {
+      out.startFirst = SEGMENT_ORDER.find(function (k) { return out[k] && out[k].enabled; }) || 'listening';
     }
     return out;
   }
@@ -873,7 +886,9 @@
 
   function saveWeeklySchedule(nextSchedule, todayOverride) {
     const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const todayWd = getWeekdayKey(todayStr);
     const st = loadState();
+    const prevStartFirst = (st.weeklySchedule && st.weeklySchedule[todayWd] && st.weeklySchedule[todayWd].startFirst) || 'review';
     const cleaned = {};
     WEEKDAY_ORDER.forEach(function (k) {
       cleaned[k] = sanitizeDayConfig(nextSchedule && nextSchedule[k], k);
@@ -911,6 +926,14 @@
             seg.note = byId[seg.id].note;
           }
         });
+        const newStartFirst = cleaned[todayWd] && cleaned[todayWd].startFirst;
+        if (newStartFirst && newStartFirst !== prevStartFirst && st.todayPlan.pomoState !== 'rest') {
+          const targetIdx = st.todayPlan.segments.findIndex(function (s) { return s.id === newStartFirst && !s.completed; });
+          if (targetIdx >= 0 && targetIdx !== st.todayPlan.activeSegmentIndex) {
+            st.todayPlan.activeSegmentIndex = targetIdx;
+            st.todayPlan.activeQuestionSnapshot = null;
+          }
+        }
       }
     }
     const res = saveState(st);
@@ -1137,6 +1160,14 @@
           note: dayCfg.output.note
         });
       }
+      // Place user's preferred starting segment at index 0 while preserving the relative order of remaining segments
+      if (dayCfg.startFirst && segments.length > 1) {
+        const prefIdx = segments.findIndex(function (s) { return s.id === dayCfg.startFirst; });
+        if (prefIdx > 0) {
+          const picked = segments.splice(prefIdx, 1)[0];
+          segments.unshift(picked);
+        }
+      }
     }
 
     return {
@@ -1245,12 +1276,16 @@
     full.restStartedAt = cur.restStartedAt || 0;
     full.restEndAt = cur.restEndAt || 0;
     full.activeQuestionSnapshot = cur.activeQuestionSnapshot || null;
-    // Credit the questions already completed in min10 into Segment 1 (review) if present
-    if (full.segments.length && full.segments[0].id === 'review' && cur.answeredCount > 0) {
-      full.segments[0].doneCount = Math.min(full.segments[0].targetCount, cur.answeredCount);
-      if (full.segments[0].doneCount >= full.segments[0].targetCount) {
-        full.segments[0].completed = true;
-        if (full.segments.length > 1) full.activeSegmentIndex = 1;
+    // Credit the questions already completed in min10 into the review segment (wherever ordered) if present
+    const revIdx = full.segments.findIndex(function (s) { return s.id === 'review'; });
+    if (revIdx >= 0 && cur.answeredCount > 0) {
+      full.segments[revIdx].doneCount = Math.min(full.segments[revIdx].targetCount, cur.answeredCount);
+      if (full.segments[revIdx].doneCount >= full.segments[revIdx].targetCount) {
+        full.segments[revIdx].completed = true;
+        if (full.activeSegmentIndex === revIdx) {
+          const nextIdx = full.segments.findIndex(function (s) { return !s.completed; });
+          if (nextIdx >= 0) full.activeSegmentIndex = nextIdx;
+        }
       }
     }
     st.todayPlan = full;
@@ -1339,6 +1374,47 @@
     if (!st.todayPlan || st.todayPlan.date !== todayStr) return { ok: false };
     st.todayPlan.activeQuestionSnapshot = null;
     return saveState(st);
+  }
+
+  function selectActiveSegment(target, todayOverride) {
+    const todayStr = parseDateKey(todayOverride) ? todayOverride : formatDateKey(new Date());
+    const stPre = loadState();
+    if (!stPre.todayPlan || stPre.todayPlan.date !== todayStr) {
+      getOrCreateTodayPlan('full', todayStr);
+    }
+    const st = loadState();
+    const plan = st.todayPlan;
+    if (!plan || plan.date !== todayStr) return { ok: false, error: '当前无今日计划' };
+    if (plan.completed) return { ok: false, error: '今日计划已打卡完成，无需切换段落' };
+    if (plan.pomoState === 'rest') return { ok: false, error: '5 分钟强制呼吸休息进行中，休息结束后即可切换段落' };
+    if (!Array.isArray(plan.segments) || plan.segments.length <= 1) {
+      return { ok: false, error: '当前模式为单段任务，无需切换' };
+    }
+
+    let idx = -1;
+    if (typeof target === 'number' && Number.isInteger(target)) {
+      idx = target;
+    } else if (typeof target === 'string' && target.trim()) {
+      const asNum = Number(target);
+      if (Number.isInteger(asNum) && String(asNum) === target.trim()) {
+        idx = asNum;
+      } else {
+        idx = plan.segments.findIndex(function (s) { return s.id === target.trim(); });
+      }
+    }
+    if (idx < 0 || idx >= plan.segments.length) return { ok: false, error: '未找到目标学习段落' };
+    const seg = plan.segments[idx];
+    if (seg.completed) return { ok: false, error: '该项今日已完成，请选择其他未完成段落' };
+
+    const changed = plan.activeSegmentIndex !== idx;
+    if (changed) {
+      plan.activeSegmentIndex = idx;
+      plan.activeQuestionSnapshot = null;
+      plan.updatedAt = new Date().toISOString();
+      const saveRes = saveState(st);
+      if (!saveRes.ok) return { ok: false, error: '本地存储写入失败，请稍后重试' };
+    }
+    return { ok: true, changed: changed, plan: plan, segment: seg };
   }
 
   function markTodayPlanStarted(modeOverride, todayOverride) {
@@ -2130,9 +2206,9 @@
     if (seg.completed) {
       return { ok: false, alreadyCompleted: true, bonusXp: 0, planCompleted: false };
     }
-    // Enforce segment order on full plan so user cannot skip review/listening via standalone timed reading!
-    if (plan.mode === 'full' && plan.segments.slice(0, segIdx).some(function (s) { return !s.completed; })) {
-      return { ok: false, orderBlocked: true, error: '前置复习/听力段落尚未完成，本场成绩已入诊断；按序进入阅读段后交卷即可自动回写' };
+    // Allow completing Reading when it is the active segment (user chose Reading first) OR earlier segments are completed!
+    if (plan.mode === 'full' && plan.activeSegmentIndex !== segIdx && plan.segments.slice(0, segIdx).some(function (s) { return !s.completed; })) {
+      return { ok: false, orderBlocked: true, error: '当前未切到阅读段落且前置段落尚未完成，本场成绩已入诊断；切至阅读段后交卷即可自动回写' };
     }
 
     seg.doneCount = seg.targetCount;
@@ -2256,6 +2332,8 @@
     MIN_FULL_ITEMS: MIN_FULL_ITEMS,
     WEEKDAY_ORDER: WEEKDAY_ORDER,
     WEEKDAY_LABELS: WEEKDAY_LABELS,
+    SEGMENT_ORDER: SEGMENT_ORDER,
+    SEGMENT_SHORT_LABELS: SEGMENT_SHORT_LABELS,
     LISTENING_FOCUS_OPTS: LISTENING_FOCUS_OPTS,
     READING_FOCUS_OPTS: READING_FOCUS_OPTS,
     OUTPUT_FOCUS_OPTS: OUTPUT_FOCUS_OPTS,
@@ -2277,6 +2355,7 @@
     getOutputPrompt: getOutputPrompt,
     getDueReviewCounts: getDueReviewCounts,
     getOrCreateTodayPlan: getOrCreateTodayPlan,
+    selectActiveSegment: selectActiveSegment,
     upgradeMin10ToFull: upgradeMin10ToFull,
     downgradeFullToMin10: downgradeFullToMin10,
     saveActiveQuestionSnapshot: saveActiveQuestionSnapshot,
