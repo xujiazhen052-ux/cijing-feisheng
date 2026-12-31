@@ -3965,6 +3965,458 @@ mark.hl-turn {
   color: var(--ink);
 }
 
+/* ==================== Official IELTS CD Reading Highlight & Note Tools ==================== */
+.reading-ann-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.passage-sentence.is-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.sent-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 7px;
+  padding: 1px 6px;
+  border: 1px solid rgba(20, 143, 119, 0.28);
+  border-radius: 5px;
+  background: rgba(20, 143, 119, 0.08);
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--jade-bright);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  vertical-align: baseline;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.sent-pin-btn:hover:not(:disabled),
+.sent-pin-btn:focus-visible {
+  background: var(--jade);
+  border-color: var(--jade);
+  color: #ffffff;
+  outline: none;
+}
+
+.passage-sentence.pinned .sent-pin-btn {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #ffffff;
+}
+
+.ann-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Compact Passage Toolbar */
+.ann-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: #f2f9f6;
+  border: 1px solid var(--line);
+  font-size: 0.82rem;
+}
+
+.ann-toolbar-left,
+.ann-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ann-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #fff066;
+  color: #3d3100;
+  font-weight: 800;
+  font-size: 0.75rem;
+  border: 1px solid rgba(180, 142, 0, 0.35);
+}
+
+.ann-toolbar-tip {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.ann-count-chip {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ann-tool-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.ann-tool-btn:hover:not(:disabled) {
+  border-color: var(--jade);
+  background: var(--jade-soft);
+  color: var(--jade-bright);
+}
+
+.ann-tool-btn.active {
+  background: var(--jade);
+  border-color: var(--jade);
+  color: #ffffff;
+}
+
+.ann-tool-btn.ann-tool-clear:hover:not(:disabled) {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+.ann-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Collapsible Passage Notes Drawer */
+.ann-notes-drawer {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #fffdf2;
+  border: 1px solid rgba(204, 158, 22, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ann-notes-drawer[hidden] { display: none; }
+
+.ann-drawer-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(204, 158, 22, 0.25);
+}
+
+.ann-drawer-open {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ann-drawer-quote {
+  font-size: 0.78rem;
+  color: #6b5406;
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ann-drawer-text {
+  font-size: 0.86rem;
+  color: var(--ink);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ann-drawer-del {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ann-drawer-del:hover {
+  border-color: rgba(212, 71, 50, 0.35);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+/* Semantic <mark> Highlights & Notes (WCAG AA High-Contrast + Dual Visual Cue) */
+mark.ielts-ann {
+  color: #152b27;
+  border-radius: 3px;
+  padding: 0.04em 0.14em;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: filter 120ms var(--ease);
+}
+
+mark.ielts-ann:hover { filter: brightness(0.95); }
+mark.ielts-ann.ann-yellow { background-color: #fff066; }
+mark.ielts-ann.ann-mint { background-color: #bceee0; }
+mark.ielts-ann.ann-sky { background-color: #c7e7ff; }
+
+mark.ielts-ann.has-note {
+  border-bottom: 2px solid #0e705c;
+  box-shadow: inset 0 -1px 0 rgba(14, 112, 92, 0.25);
+}
+
+.ann-note-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(186, 138, 12, 0.55);
+  background: #fff3b0;
+  font-size: 0.72rem;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  vertical-align: middle;
+  transition: transform 120ms var(--ease), background-color 120ms var(--ease);
+}
+
+.ann-note-chip:hover,
+.ann-note-chip:focus-visible {
+  transform: translateY(-1px);
+  background: #ffe373;
+  outline: 2px solid var(--jade);
+  outline-offset: 1px;
+}
+
+/* Floating IELTS Selection Bar & Right-Click Context Menu */
+.ielts-ann-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px 6px;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #17302c;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(13, 38, 34, 0.34);
+}
+
+.ielts-ann-menu[hidden] { display: none; }
+
+.ielts-ann-menu.is-context-menu {
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 174px;
+  padding: 6px;
+  gap: 4px;
+  background: #ffffff;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 12px 30px rgba(19, 54, 48, 0.20);
+}
+
+.ann-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease);
+}
+
+.ielts-ann-menu:not(.is-context-menu) .ann-menu-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.ielts-ann-menu:not(.is-context-menu) .ann-menu-btn.is-hl-yellow { background: #fff066; color: #2b2300; }
+.ielts-ann-menu:not(.is-context-menu) .ann-menu-btn.is-hl-yellow:hover { background: #ffe433; }
+.ielts-ann-menu.is-context-menu .ann-menu-btn { justify-content: flex-start; padding: 7px 10px; font-weight: 600; }
+.ielts-ann-menu.is-context-menu .ann-menu-btn:hover { background: var(--surface-2); color: var(--jade-bright); }
+.ielts-ann-menu.is-context-menu .ann-menu-btn.is-clear-btn:hover,
+.ielts-ann-menu.is-context-menu .ann-menu-btn.is-clear-all-btn:hover { background: var(--cinnabar-soft); color: var(--cinnabar); }
+
+.ann-menu-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.ann-color-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 120ms var(--ease);
+}
+
+.ielts-ann-menu.is-context-menu .ann-color-dot { border-color: rgba(23, 48, 44, 0.25); }
+.ann-color-dot:hover { transform: scale(1.15); }
+.ann-color-dot.active { outline: 2px solid var(--jade); outline-offset: 1px; }
+.ann-color-dot.dot-yellow { background: #fff066; }
+.ann-color-dot.dot-mint { background: #8ce5ca; }
+.ann-color-dot.dot-sky { background: #9bd3ff; }
+
+/* Draggable Official-Style IELTS Sticky Note */
+.ielts-sticky-note {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  z-index: 1210;
+  width: min(320px, calc(100vw - 20px));
+  background: #fffbe6;
+  border: 1.5px solid #d8a626;
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(23, 48, 44, 0.26);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ielts-sticky-note[hidden] { display: none; }
+
+.sticky-note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #fff0a8;
+  border-bottom: 1px solid rgba(216, 166, 38, 0.42);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sticky-note-head:active { cursor: grabbing; }
+
+.sticky-note-title {
+  font-size: 0.84rem;
+  color: #4f3a00;
+}
+
+.sticky-note-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sticky-note-icon-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(79, 58, 0, 0.2);
+  background: rgba(255, 255, 255, 0.72);
+  color: #4f3a00;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sticky-note-icon-btn:hover { background: #ffffff; }
+.sticky-note-icon-btn.danger:hover { background: var(--cinnabar); border-color: var(--cinnabar); color: #ffffff; }
+
+.sticky-note-quote {
+  padding: 7px 10px 4px;
+  font-size: 0.78rem;
+  color: #6b5406;
+  font-style: italic;
+  border-bottom: 1px dashed rgba(216, 166, 38, 0.35);
+  max-height: 52px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sticky-note-textarea {
+  width: 100%;
+  min-height: 104px;
+  resize: vertical;
+  border: none;
+  padding: 9px 10px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  outline: none;
+}
+
+.sticky-note-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 8px;
+  border-top: 1px solid rgba(216, 166, 38, 0.28);
+  background: rgba(255, 240, 168, 0.38);
+}
+
+.sticky-note-status {
+  font-size: 0.74rem;
+  color: #7c6216;
+}
+
+.sticky-note-done-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--jade);
+  background: var(--jade);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sticky-note-done-btn:hover { background: var(--jade-bright); }
+
 /* ==================== Responsive ==================== */
 @media (max-width: 1020px) {
   .daily-hero-card { padding: 18px 16px; }

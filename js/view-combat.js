@@ -722,6 +722,7 @@
     }
     c.advancing = true;
 
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
     if (c.isDailyTask && global.SpireDailyView && global.SpireDailyView.handleDailyAdvance) {
       global.SpireDailyView.handleDailyAdvance();
       return;
@@ -765,6 +766,7 @@
     Arena.detach();
     Sound.SFX.victory();
 
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
     run.runStats.roomsCleared += 1;
     const nodeSave = (c.node && Engine.completeNode) ? Engine.completeNode(run, c.node) : { ok: true };
 
@@ -803,6 +805,7 @@
     if (isVictory) Sound.SFX.breakthrough();
     else Sound.SFX.defeat();
 
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
     const meta = Engine.loadMeta();
     if (isVictory) meta.victories += 1;
     const metaSave = Engine.saveMeta(meta);
@@ -987,32 +990,39 @@
     const c = state.combat;
     const item = c.item;
     const claim = item.claims[c.subIndex] || item.claims[0];
+    const scopeKey = 'tfng:' + (item.id || 'item');
     const sentencesHtml = item.sentences.map(function (s) {
-      let cls = 'passage-sentence';
+      let cls = 'passage-sentence is-selectable';
       if (c.pinnedSentenceIdx === s.idx) cls += ' pinned';
       if (c.lensHintIdx === s.idx) cls += ' lens-hint';
       if (c.turnResolved && claim.evidenceIdx === s.idx) cls += ' evidence-hit';
-      return '<button type="button" class="' + cls + '" data-pin-sent="' + s.idx + '"' + (c.turnResolved ? ' disabled' : '') + '><span class="sent-num">[' + s.idx + ']</span>' + Engine.escapeHtml(s.text) + '</button>';
+      return '<div class="' + cls + '" data-pin-sent="' + s.idx + '" data-ann-block="s-' + s.idx + '">' +
+        '<button type="button" class="sent-pin-btn" data-pin-btn="' + s.idx + '"' + (c.turnResolved ? ' disabled' : '') + ' title="点击标记第 ' + s.idx + ' 句为依据（标对享暴击）" aria-label="标记第 ' + s.idx + ' 句为依据">[' + s.idx + ']</button>' +
+        '<span class="ann-text">' + Engine.escapeHtml(s.text) + '</span>' +
+      '</div>';
     }).join('');
 
     const pinHint = c.pinnedSentenceIdx
       ? '已标记第 [' + c.pinnedSentenceIdx + '] 句为依据（标对依据可获暴击与额外修为）'
-      : '可选技巧：点击左侧原文句子标记依据，再点下方 TRUE / FALSE / NOT GIVEN。';
+      : '可选技巧：点句首 [编号] 或轻点句子标依据；拖选任意词句可机考高亮 / 记笔记。';
 
     const tagBadge = item.sourceTag ? '<span class="source-tag-inline">' + Engine.escapeHtml(item.sourceTag) + '</span>' : '';
     const nemBadge = item.isNemesisRevenge ? '<span class="nemesis-revenge-badge">错题复习</span>' : '';
     return '<section class="encounter-desk">' +
       '<div class="encounter-head"><h2>' + Engine.escapeHtml('阅读 T/F/NG · ' + item.topic) + tagBadge + nemBadge + '</h2><div class="encounter-meta-right">' + UI.renderTimerPillHtml(c.mode) + '<span class="encounter-sub">第 ' + (c.subIndex + 1) + '/' + item.claims.length + ' 题 · 快捷键 1/2/3</span></div></div>' +
-      '<div class="verdict-grid">' +
-        '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(item.title) + '</h3>' + sentencesHtml + '</article>' +
-        '<div class="claim-box"><div class="claim-card"><p class="claim-text">' + Engine.escapeHtml(claim.statement) + '</p></div><div class="pin-status">' + Engine.escapeHtml(c.lensHintNote || pinHint) + '</div>' +
-          '<div class="stamp-row"><button type="button" class="stamp-btn stamp-true" data-verdict="TRUE"' + (c.turnResolved ? ' disabled' : '') + '>TRUE (1)</button><button type="button" class="stamp-btn stamp-false" data-verdict="FALSE"' + (c.turnResolved ? ' disabled' : '') + '>FALSE (2)</button><button type="button" class="stamp-btn stamp-ng" data-verdict="NOT GIVEN"' + (c.turnResolved ? ' disabled' : '') + '>NOT GIVEN (3)</button></div>' +
-          renderFeedbackBlock() + '</div></div></section>';
+      '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(scopeKey) + '">' +
+        '<div class="verdict-grid">' +
+          '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(item.title) + '</h3>' + sentencesHtml + '</article>' +
+          '<div class="claim-box"><div class="claim-card" data-ann-block="claim-' + c.subIndex + '"><p class="claim-text ann-text">' + Engine.escapeHtml(claim.statement) + '</p></div><div class="pin-status">' + Engine.escapeHtml(c.lensHintNote || pinHint) + '</div>' +
+            '<div class="stamp-row"><button type="button" class="stamp-btn stamp-true" data-verdict="TRUE"' + (c.turnResolved ? ' disabled' : '') + '>TRUE (1)</button><button type="button" class="stamp-btn stamp-false" data-verdict="FALSE"' + (c.turnResolved ? ' disabled' : '') + '>FALSE (2)</button><button type="button" class="stamp-btn stamp-ng" data-verdict="NOT GIVEN"' + (c.turnResolved ? ' disabled' : '') + '>NOT GIVEN (3)</button></div>' +
+            renderFeedbackBlock() + '</div></div>' +
+      '</div></section>';
   }
 
   function renderHeadingDesk() {
     const c = state.combat;
     const item = c.item;
+    const scopeKey = 'heading:' + (item.id || 'item');
     const optsHtml = item.options.map(function (opt, idx) {
       let cls = 'option-card';
       if (c.eliminatedOptions.includes(idx)) cls += ' eliminated';
@@ -1022,7 +1032,10 @@
     const tagBadge = item.sourceTag ? '<span class="source-tag-inline">' + Engine.escapeHtml(item.sourceTag) + '</span>' : '';
     const nemBadge = item.isNemesisRevenge ? '<span class="nemesis-revenge-badge">错题复习</span>' : '';
     return '<section class="encounter-desk"><div class="encounter-head"><h2>' + Engine.escapeHtml('段落主旨 · ' + item.topic) + tagBadge + nemBadge + '</h2><div class="encounter-meta-right">' + UI.renderTimerPillHtml(c.mode) + '<span class="encounter-sub">快捷键 1-4 作答</span></div></div>' +
-      '<div class="heading-passage">' + Engine.escapeHtml(item.paragraph) + '</div><p class="question-stem">选出最准确概括本段主旨的标题：</p><div class="option-grid">' + optsHtml + '</div>' + renderFeedbackBlock() + '</section>';
+      '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(scopeKey) + '">' +
+        '<div class="heading-passage" data-ann-block="h-0"><span class="ann-text">' + Engine.escapeHtml(item.paragraph) + '</span></div>' +
+      '</div>' +
+      '<p class="question-stem">选出最准确概括本段主旨的标题：</p><div class="option-grid">' + optsHtml + '</div>' + renderFeedbackBlock() + '</section>';
   }
 
   function renderSummaryDesk() {
@@ -1031,13 +1044,14 @@
     const task = (item.tasks || [])[c.subIndex] || (item.tasks || [])[0];
     if (!task) return '';
 
+    const scopeKey = 'summary:' + (item.id || 'item');
     const isParaMatch = item.subtype === 'para_match';
     const isWordBank = !isParaMatch && item.inputMode === 'wordbank';
     const parasHtml = (item.paragraphs || []).map(function (p) {
       let cls = 'para-block';
       if (c.lensHintPara === p.label && !c.turnResolved) cls += ' lens-hint';
       if (c.turnResolved && task.evidencePara === p.label) cls += ' evidence-hit';
-      return '<div class="' + cls + '"><span class="para-tag">[' + Engine.escapeHtml(p.label) + ']</span><span>' + Engine.escapeHtml(p.text) + '</span></div>';
+      return '<div class="' + cls + '" data-ann-block="p-' + Engine.escapeHtml(p.label) + '"><span class="para-tag">[' + Engine.escapeHtml(p.label) + ']</span><span class="ann-text">' + Engine.escapeHtml(p.text) + '</span></div>';
     }).join('');
 
     let rightTaskHtml = '';
@@ -1052,7 +1066,7 @@
         return '<button type="button" class="' + cls + '" data-summary-opt="' + idx + '"' + (c.turnResolved || c.eliminatedOptions.includes(idx) ? ' disabled' : '') + '><span class="opt-key">' + (idx + 1) + '</span><span>' + Engine.escapeHtml(opt) + '</span></button>';
       }).join('');
       rightTaskHtml =
-        '<div class="claim-card"><div class="summary-task-label">' + Engine.escapeHtml(task.prompt || 'Which paragraph contains the following information?') + '</div><p class="claim-text">' + Engine.escapeHtml(task.statement) + '</p></div>' +
+        '<div class="claim-card" data-ann-block="pm-' + c.subIndex + '"><div class="summary-task-label">' + Engine.escapeHtml(task.prompt || 'Which paragraph contains the following information?') + '</div><p class="claim-text ann-text">' + Engine.escapeHtml(task.statement) + '</p></div>' +
         (c.lensHintNote ? '<div class="relic-hint-line">' + Engine.escapeHtml(c.lensHintNote) + '</div>' : '') +
         '<div class="option-grid">' + optsHtml + '</div>';
     } else if (isWordBank) {
@@ -1067,7 +1081,7 @@
       rightTaskHtml =
         '<div class="summary-card">' +
           '<div class="summary-task-label">' + Engine.escapeHtml(task.prompt || '摘要填空 · 词库选词') + '</div>' +
-          '<p class="summary-body">' + Engine.escapeHtml(task.summaryBefore) + '<span class="blank-slot">' + (c.turnResolved ? Engine.escapeHtml(task.displayAnswer) : '________') + '</span>' + Engine.escapeHtml(task.summaryAfter) + '</p>' +
+          '<p class="summary-body"><span data-ann-block="sb-' + c.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(task.summaryBefore) + '</span></span><span class="blank-slot">' + (c.turnResolved ? Engine.escapeHtml(task.displayAnswer) : '________') + '</span><span data-ann-block="sa-' + c.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(task.summaryAfter) + '</span></span></p>' +
         '</div>' +
         (c.lensHintNote ? '<div class="relic-hint-line">' + Engine.escapeHtml(c.lensHintNote) + '</div>' : '') +
         '<div class="wordbank-grid">' + chipsHtml + '</div>';
@@ -1075,7 +1089,7 @@
       rightTaskHtml =
         '<div class="summary-card">' +
           '<div class="summary-task-label">' + Engine.escapeHtml(task.prompt || '摘要填空 · 原文原词') + '（' + Engine.escapeHtml(task.wordLimit || 'ONE WORD ONLY') + '）</div>' +
-          '<p class="summary-body">' + Engine.escapeHtml(task.summaryBefore) + '<span class="blank-slot">' + (c.turnResolved ? Engine.escapeHtml(task.displayAnswer) : '________') + '</span>' + Engine.escapeHtml(task.summaryAfter) + '</p>' +
+          '<p class="summary-body"><span data-ann-block="sb-' + c.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(task.summaryBefore) + '</span></span><span class="blank-slot">' + (c.turnResolved ? Engine.escapeHtml(task.displayAnswer) : '________') + '</span><span data-ann-block="sa-' + c.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(task.summaryAfter) + '</span></span></p>' +
         '</div>' +
         (c.lensHintNote ? '<div class="relic-hint-line">' + Engine.escapeHtml(c.lensHintNote) + '</div>' : '') +
         '<form class="dictation-form" id="summaryTextForm">' +
@@ -1089,9 +1103,11 @@
     const modeSub = isParaMatch ? '段落信息匹配 · 1-4 作答' : (isWordBank ? '词库选词 · 1-6 作答' : '原文原词填空');
     return '<section class="encounter-desk">' +
       '<div class="encounter-head"><h2>' + Engine.escapeHtml('摘要填空 · ' + item.topic) + tagBadge + nemBadge + '</h2><div class="encounter-meta-right">' + UI.renderTimerPillHtml(c.mode) + '<span class="encounter-sub">第 ' + (c.subIndex + 1) + '/' + item.tasks.length + ' 题 · ' + modeSub + '</span></div></div>' +
-      '<div class="verdict-grid">' +
-        '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(item.title) + '</h3>' + parasHtml + '</article>' +
-        '<div class="claim-box">' + rightTaskHtml + renderFeedbackBlock() + '</div>' +
+      '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(scopeKey) + '">' +
+        '<div class="verdict-grid">' +
+          '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(item.title) + '</h3>' + parasHtml + '</article>' +
+          '<div class="claim-box">' + rightTaskHtml + renderFeedbackBlock() + '</div>' +
+        '</div>' +
       '</div>' +
     '</section>';
   }
@@ -1304,11 +1320,15 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activatePin(); }
       });
     });
-    document.querySelectorAll('[data-pin-sent]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
+    document.querySelectorAll('[data-pin-sent]').forEach(function (el) {
+      el.addEventListener('click', function (e) {
         if (c.turnResolved) return;
+        // Never hijack text selection or clicking existing IELTS Highlight/Note marks!
+        const selText = (window.getSelection && window.getSelection().toString()) || '';
+        if (selText.trim()) return;
+        if (e.target && e.target.closest && e.target.closest('.ielts-ann, .ann-note-chip')) return;
         Sound.SFX.click();
-        const idx = Number(btn.getAttribute('data-pin-sent'));
+        const idx = Number(el.getAttribute('data-pin-sent'));
         c.pinnedSentenceIdx = (c.pinnedSentenceIdx === idx) ? null : idx;
         renderCombatBody();
       });
@@ -1325,6 +1345,7 @@
     }
     if ($('aiDiagnoseBtn')) $('aiDiagnoseBtn').addEventListener('click', runMistakeAutopsy);
     if (c.mode.startsWith('listening')) UI.startWaveAnim('combatWaveCanvas');
+    if (global.SpireAnnotator && global.SpireAnnotator.mountIn) global.SpireAnnotator.mountIn($('combatBody'));
   }
 
   /* ==================== Answer Evaluators ==================== */

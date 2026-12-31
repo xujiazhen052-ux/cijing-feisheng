@@ -921,10 +921,12 @@
       '</div>';
 
     bindActiveExamEvents(q, slice);
+    if (global.SpireAnnotator && global.SpireAnnotator.mountIn) global.SpireAnnotator.mountIn($('stage'));
   }
 
   function renderExamQuestionBody(q, curVal) {
     const head = '<div class="encounter-head"><h2>' + Engine.escapeHtml(q.promptTitle) + '</h2><span class="encounter-sub">' + Engine.escapeHtml((Engine.ROOM_META[q.mode] && Engine.ROOM_META[q.mode].label) || q.mode) + '</span></div>';
+    const examScopeKey = 'exam:' + (activeExam && activeExam.seedId ? activeExam.seedId : 'cur') + ':' + (q.parentId || q.itemId || q.uid);
 
     if (q.mode === 'listening_dictation') {
       const plays = activeExam.playCount[q.uid] || 0;
@@ -964,44 +966,46 @@
     }
 
     if (q.mode === 'reading_tfng') {
-      const sents = (q.sentences || []).map(function (s) { return '<div class="passage-sentence"><span class="sent-num">[' + s.idx + ']</span>' + Engine.escapeHtml(s.text) + '</div>'; }).join('');
+      const sents = (q.sentences || []).map(function (s) { return '<div class="passage-sentence is-selectable" data-ann-block="s-' + s.idx + '"><span class="sent-num">[' + s.idx + ']</span><span class="ann-text">' + Engine.escapeHtml(s.text) + '</span></div>'; }).join('');
       return head +
-        '<div class="verdict-grid">' +
-          '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(q.title) + '</h3>' + sents + '</article>' +
-          '<div class="claim-box"><div class="claim-card"><p class="claim-text">' + Engine.escapeHtml(q.statement) + '</p></div>' +
-            '<div class="stamp-row">' +
-              ['TRUE', 'FALSE', 'NOT GIVEN'].map(function (v) {
-                return '<button type="button" class="stamp-btn' + (curVal === v ? ' exam-picked' : '') + '" data-exam-str="' + v + '">' + v + '</button>';
-              }).join('') +
-            '</div></div></div>';
+        '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(examScopeKey) + '">' +
+          '<div class="verdict-grid">' +
+            '<article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(q.title) + '</h3>' + sents + '</article>' +
+            '<div class="claim-box"><div class="claim-card" data-ann-block="claim-' + q.subIndex + '"><p class="claim-text ann-text">' + Engine.escapeHtml(q.statement) + '</p></div>' +
+              '<div class="stamp-row">' +
+                ['TRUE', 'FALSE', 'NOT GIVEN'].map(function (v) {
+                  return '<button type="button" class="stamp-btn' + (curVal === v ? ' exam-picked' : '') + '" data-exam-str="' + v + '">' + v + '</button>';
+                }).join('') +
+              '</div></div></div>' +
+        '</div>';
     }
 
     if (q.mode === 'reading_summary') {
       const tk = q.task || {};
-      const paras = (q.paragraphs || []).map(function (p) { return '<div class="para-block"><span class="para-tag">[' + Engine.escapeHtml(p.label) + ']</span><span>' + Engine.escapeHtml(p.text) + '</span></div>'; }).join('');
+      const paras = (q.paragraphs || []).map(function (p) { return '<div class="para-block" data-ann-block="p-' + Engine.escapeHtml(p.label) + '"><span class="para-tag">[' + Engine.escapeHtml(p.label) + ']</span><span class="ann-text">' + Engine.escapeHtml(p.text) + '</span></div>'; }).join('');
       let right = '';
       if (q.subtype === 'para_match') {
         const opts = (tk.options || []).map(function (o, idx) {
           return '<button type="button" class="option-card' + (Number(curVal) === idx ? ' exam-picked' : '') + '" data-exam-opt="' + idx + '"><span class="opt-key">' + (idx + 1) + '</span><span>' + Engine.escapeHtml(o) + '</span></button>';
         }).join('');
-        right = '<div class="claim-card"><p class="claim-text">' + Engine.escapeHtml(tk.statement) + '</p></div><div class="option-grid">' + opts + '</div>';
+        right = '<div class="claim-card" data-ann-block="pm-' + q.subIndex + '"><p class="claim-text ann-text">' + Engine.escapeHtml(tk.statement) + '</p></div><div class="option-grid">' + opts + '</div>';
       } else if (q.inputMode === 'wordbank') {
         const wbs = (tk.wordBank || []).map(function (w, idx) {
           return '<button type="button" class="wordbank-chip' + (curVal === w ? ' exam-picked' : '') + '" data-exam-str="' + Engine.escapeHtml(w) + '"><span class="opt-key">' + (idx + 1) + '</span><span>' + Engine.escapeHtml(w) + '</span></button>';
         }).join('');
-        right = '<div class="summary-card"><p class="summary-body">' + Engine.escapeHtml(tk.summaryBefore) + '<span class="blank-slot">' + Engine.escapeHtml(curVal || '________') + '</span>' + Engine.escapeHtml(tk.summaryAfter) + '</p></div><div class="wordbank-grid">' + wbs + '</div>';
+        right = '<div class="summary-card"><p class="summary-body"><span data-ann-block="sb-' + q.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(tk.summaryBefore) + '</span></span><span class="blank-slot">' + Engine.escapeHtml(curVal || '________') + '</span><span data-ann-block="sa-' + q.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(tk.summaryAfter) + '</span></span></p></div><div class="wordbank-grid">' + wbs + '</div>';
       } else {
-        right = '<div class="summary-card"><p class="summary-body">' + Engine.escapeHtml(tk.summaryBefore) + '<span class="blank-slot">' + Engine.escapeHtml(curVal || '________') + '</span>' + Engine.escapeHtml(tk.summaryAfter) + '</p></div>' +
+        right = '<div class="summary-card"><p class="summary-body"><span data-ann-block="sb-' + q.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(tk.summaryBefore) + '</span></span><span class="blank-slot">' + Engine.escapeHtml(curVal || '________') + '</span><span data-ann-block="sa-' + q.subIndex + '"><span class="ann-text">' + Engine.escapeHtml(tk.summaryAfter) + '</span></span></p></div>' +
           '<input type="text" id="examTextInput" class="text-input" value="' + Engine.escapeHtml(curVal || '') + '" placeholder="输入原文原词（' + Engine.escapeHtml(tk.wordLimit || 'ONE WORD') + '）" autocomplete="off" spellcheck="false">';
       }
-      return head + '<div class="verdict-grid"><article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(q.title) + '</h3>' + paras + '</article><div class="claim-box">' + right + '</div></div>';
+      return head + '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(examScopeKey) + '"><div class="verdict-grid"><article class="passage-box"><h3 class="passage-title">' + Engine.escapeHtml(q.title) + '</h3>' + paras + '</article><div class="claim-box">' + right + '</div></div></div>';
     }
 
     if (q.mode === 'reading_heading') {
       const opts = (q.options || []).map(function (o, idx) {
         return '<button type="button" class="option-card' + (Number(curVal) === idx ? ' exam-picked' : '') + '" data-exam-opt="' + idx + '"><span class="opt-key">' + (idx + 1) + '</span><span>' + Engine.escapeHtml(o) + '</span></button>';
       }).join('');
-      return head + '<div class="heading-passage">' + Engine.escapeHtml(q.paragraph) + '</div><p class="question-stem">选出最准确概括本段主旨的标题：</p><div class="option-grid">' + opts + '</div>';
+      return head + '<div class="reading-ann-root" data-ann-scope="' + Engine.escapeHtml(examScopeKey) + '"><div class="heading-passage" data-ann-block="h-0"><span class="ann-text">' + Engine.escapeHtml(q.paragraph) + '</span></div></div><p class="question-stem">选出最准确概括本段主旨的标题：</p><div class="option-grid">' + opts + '</div>';
     }
 
     // reading_synonym
@@ -1037,6 +1041,7 @@
   function bindActiveExamEvents(q, slice) {
     document.querySelectorAll('[data-exam-jump]').forEach(function (btn) {
       btn.addEventListener('click', function () {
+        if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
         flushCurrentQuestionTime();
         Sound.stopSpeech();
         activeExam.currentIndex = Number(btn.getAttribute('data-exam-jump'));
@@ -1047,11 +1052,13 @@
 
     if ($('examPrevQBtn')) $('examPrevQBtn').addEventListener('click', function () {
       if (activeExam.currentIndex <= slice.start) return;
+      if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
       flushCurrentQuestionTime(); Sound.stopSpeech();
       activeExam.currentIndex -= 1; saveExamCheckpoint(activeExam); renderActiveExamStage();
     });
     if ($('examNextQBtn')) $('examNextQBtn').addEventListener('click', function () {
       if (activeExam.currentIndex >= slice.end - 1) return;
+      if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
       flushCurrentQuestionTime(); Sound.stopSpeech();
       activeExam.currentIndex += 1; saveExamCheckpoint(activeExam); renderActiveExamStage();
     });
@@ -1109,6 +1116,7 @@
       if (window.confirm(warnText)) {
         const curKind = activeExam ? activeExam.kind : null;
         const curType = activeExam ? activeExam.examType : 'full';
+        if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
         stopExamTimer(); Sound.stopSpeech();
         activeExam = null;
         if (curKind === 'mock') recordMockAbandon(curType);
@@ -1153,6 +1161,7 @@
   function submitActiveExam(autoByTimer) {
     if (!activeExam) return null;
     flushCurrentQuestionTime();
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
     stopExamTimer();
     Sound.stopSpeech();
 
