@@ -730,6 +730,12 @@
     const lDur = isHalf ? 12 * 60 : 25 * 60;
     const rDur = isHalf ? 20 * 60 : 40 * 60;
     const now = Date.now();
+    // Clean up any stale orphan mock exam scopes (preserving any active timed_reading checkpoint)
+    if (global.SpireAnnotator && global.SpireAnnotator.clearScopesByPrefix) {
+      const ck = loadExamStoreRaw();
+      const keepEx = (ck.activeTimedReading && ck.activeTimedReading.seedId) ? ['exam:' + ck.activeTimedReading.seedId + ':'] : [];
+      global.SpireAnnotator.clearScopesByPrefix('exam:mock_', keepEx);
+    }
 
     activeExam = {
       kind: 'mock',
@@ -763,6 +769,12 @@
     const rQs = buildReadingPool(12).map(stripQuestionAnswers).filter(Boolean);
     const rDur = 20 * 60; // Strictly 20 minutes per passage
     const now = Date.now();
+    // Clean up any stale orphan timed_reading scopes (preserving any active mock checkpoint)
+    if (global.SpireAnnotator && global.SpireAnnotator.clearScopesByPrefix) {
+      const ck = loadExamStoreRaw();
+      const keepEx = (ck.activeMock && ck.activeMock.seedId) ? ['exam:' + ck.activeMock.seedId + ':'] : [];
+      global.SpireAnnotator.clearScopesByPrefix('exam:tr_', keepEx);
+    }
     activeExam = {
       kind: 'timed_reading',
       date: todayLocalDate(),
@@ -1116,7 +1128,11 @@
       if (window.confirm(warnText)) {
         const curKind = activeExam ? activeExam.kind : null;
         const curType = activeExam ? activeExam.examType : 'full';
+        const curSeedId = activeExam ? activeExam.seedId : '';
         if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
+        if (curSeedId && global.SpireAnnotator && global.SpireAnnotator.clearScopesByPrefix) {
+          global.SpireAnnotator.clearScopesByPrefix('exam:' + curSeedId + ':');
+        }
         stopExamTimer(); Sound.stopSpeech();
         activeExam = null;
         if (curKind === 'mock') recordMockAbandon(curType);
@@ -1168,6 +1184,9 @@
     const exam = activeExam;
     activeExam = null;
     saveExamCheckpoint(null, exam.kind);
+    if (exam.seedId && global.SpireAnnotator && global.SpireAnnotator.clearScopesByPrefix) {
+      global.SpireAnnotator.clearScopesByPrefix('exam:' + exam.seedId + ':');
+    }
 
     const dummyRun = Engine.createQuickPracticeRun(exam.kind === 'mock' ? 'listening_dictation' : 'reading_tfng');
     const modeStats = {};

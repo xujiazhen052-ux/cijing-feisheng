@@ -47,10 +47,11 @@
     return false;
   }
 
+  function closeAnn() { if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays(); }
   function hasRealHistory() { return Boolean(global.history && typeof global.history.pushState === 'function' && typeof global.history.back === 'function'); }
   function safeHistory(method, stateObj, hash) { try { if (global.history && typeof global.history[method] === 'function') global.history[method](stateObj, '', hash || undefined); } catch (e) {} }
   function pushModalHistory(dialogId) {
-    if (state.handlingPopstate) return;
+    closeAnn(); if (state.handlingPopstate) return;
     const base = state.currentRoute || { key: state.currentRouteKey || 'title', view: state.view || 'title', hash: '#home' };
     safeHistory('pushState', Object.assign({ spire: true }, base, { modal: dialogId, parentRoute: base.key }), base.hash);
   }
@@ -65,6 +66,7 @@
 
   function syncRoute(routeInfo, replace) {
     if (!routeInfo || !routeInfo.key) return;
+    if (routeInfo.key !== state.currentRouteKey) closeAnn();
     const prevKey = state.currentRouteKey;
     state.currentRouteKey = routeInfo.key;
     state.currentRoute = Object.assign({}, routeInfo);
@@ -144,7 +146,7 @@
     const expectedParent = ctx ? ctx.parentKey : 'title';
     // Check error-cause gate FIRST so 0-HP defeat/victory never leaves stale untagged combat feedback deadlocking navigation!
     if (isErrorTagGateBlocked(expectedParent === 'title' ? 'title' : 'back')) return false;
-    Sound.SFX.click();
+    closeAnn(); Sound.SFX.click();
     if (state.view === 'combat' && state.run && !state.run.isQuickPractice) {
       if ((state.run.hp <= 0 || state.run.pendingDefeat) && UI.finishRun) { UI.finishRun(false); return true; }
       if (state.combat && state.combat.enemy && state.combat.enemy.hp <= 0 && UI.handleCombatVictory) { UI.handleCombatVictory(); return true; }
@@ -439,7 +441,7 @@
   ];
 
   function renderTitle(replaceHistory) {
-    if (UI.leaveFocusChrome) UI.leaveFocusChrome();
+    closeAnn(); if (UI.leaveFocusChrome) UI.leaveFocusChrome();
     if (UI.cancelPendingAi) UI.cancelPendingAi();
     if (global.SpireVocabTrainer) global.SpireVocabTrainer.unmount();
     Sound.stopSpeech(); stopWaveAnim(); stopRoundTimer(); Arena.detach();
@@ -555,9 +557,9 @@
     if ($('navPracticeBtn')) $('navPracticeBtn').addEventListener('click', function () { Sound.SFX.click(); startQuickPractice((state.combat && state.combat.mode) || 'listening_dictation'); });
     if ($('navMapBtn')) $('navMapBtn').addEventListener('click', function () { Sound.SFX.click(); startClimbOrResume(false); });
     if ($('navVocabBtn')) $('navVocabBtn').addEventListener('click', function () { Sound.SFX.click(); openVocabTrainer(); });
-    $('navCodexBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openCodexDialog(); });
-    if ($('navAudioBtn')) $('navAudioBtn').addEventListener('click', function () { Sound.SFX.click(); UI.openLibraryDialog(); });
-    $('navApiBtn').addEventListener('click', function () { Sound.SFX.click(); openApiDialog(); });
+    $('navCodexBtn').addEventListener('click', function () { closeAnn(); Sound.SFX.click(); UI.openCodexDialog(); });
+    if ($('navAudioBtn')) $('navAudioBtn').addEventListener('click', function () { closeAnn(); Sound.SFX.click(); UI.openLibraryDialog(); });
+    $('navApiBtn').addEventListener('click', function () { closeAnn(); Sound.SFX.click(); openApiDialog(); });
     $('navMuteBtn').addEventListener('click', function () { const m = Sound.setMuted(!Sound.isMuted()); $('navMuteBtn').textContent = m ? '🔇' : '🔊'; showToast(m ? '音效已静音' : '音效已开启'); });
     if ($('consentAcceptBtn')) $('consentAcceptBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('granted'); updateConsentBanner(); showToast('已同意匿名课题统计，随时可在「错题与报告」关闭或删除'); });
     if ($('consentDeclineBtn')) $('consentDeclineBtn').addEventListener('click', function () { if (global.SpireTelemetry) global.SpireTelemetry.setConsent('declined'); updateConsentBanner(); showToast('已设为仅本地使用，不会向云端上报任何数据'); });

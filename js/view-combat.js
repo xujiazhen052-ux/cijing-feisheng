@@ -365,6 +365,7 @@
     const c = state.combat;
     const run = state.run;
     if (!c) return;
+    if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
 
     if (!c.isQuickPractice && c.enemy.isBoss) {
       const hpRatio = c.enemy.hp / c.enemy.maxHp;
@@ -1227,6 +1228,7 @@
         }
         Sound.SFX.click();
         Sound.stopSpeech();
+        if (global.SpireAnnotator && global.SpireAnnotator.closeOverlays) global.SpireAnnotator.closeOverlays();
         c.mode = nextMode;
         if (state.run) state.run.practiceMode = nextMode;
         if (UI.syncRoute) UI.syncRoute({ key: 'practice:' + nextMode, view: 'practice', mode: nextMode, hash: '#practice-' + nextMode }, true);

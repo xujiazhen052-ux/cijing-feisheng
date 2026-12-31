@@ -4565,6 +4565,11 @@ mark.ielts-ann.has-note {
   color: #7c6216;
 }
 
+.sticky-note-status.is-error {
+  color: var(--cinnabar);
+  font-weight: 700;
+}
+
 .sticky-note-done-btn {
   height: 26px;
   padding: 0 10px;
